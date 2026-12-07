@@ -25,8 +25,8 @@ export default function DocumentUpload({ onUploadSuccess, courses = [], selected
     setSuccessMsg('');
     if (e.target.files && e.target.files[0]) {
       const selected = e.target.files[0];
-      if (selected.size > 20 * 1024 * 1024) {
-        setError('檔案大小不得超過 20 MB');
+      if (selected.size > 10 * 1024 * 1024) {
+        setError('檔案大小不可超過 10MB');
         return;
       }
       setFile(selected);
@@ -82,7 +82,7 @@ export default function DocumentUpload({ onUploadSuccess, courses = [], selected
         📤 上傳講義或教材文件
       </h3>
       <p style={{ fontSize: '0.8125rem', color: 'var(--text-muted)', marginBottom: '1rem' }}>
-        支援格式：PDF、Word (.docx)、Excel (.xlsx)、PPT (.pptx)、CSV、TXT、Markdown、圖片 (單檔上限 20MB)
+        支援格式：PDF、Word (.docx)、Excel (.xlsx)、PPT (.pptx)、CSV、TXT、Markdown、圖片 (單檔上限 10MB)
       </p>
 
       {error && (

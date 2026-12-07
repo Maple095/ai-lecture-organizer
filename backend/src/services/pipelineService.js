@@ -38,12 +38,19 @@ export async function processDocument(documentId) {
     );
     await client.query('COMMIT');
 
-    // 2. 自儲存層載入實體檔案 Buffer
+    // 2. 自儲存層載入實體檔案 Buffer（磁碟若已清空則回退讀取 PostgreSQL file_data）
     const fullPath = storageAdapter.resolveSafePath(doc.storage_path);
-    if (!fs.existsSync(fullPath)) {
-      throw new Error(`FILE_NOT_FOUND: Physical file missing at ${doc.storage_path}`);
+    let buffer;
+    if (fs.existsSync(fullPath)) {
+      buffer = await fs.promises.readFile(fullPath);
+    } else {
+      const binRes = await query('SELECT file_data FROM documents WHERE id = $1;', [documentId]);
+      const dbData = binRes.rows[0]?.file_data;
+      if (!dbData) {
+        throw new Error(`FILE_NOT_FOUND: Physical file missing at ${doc.storage_path}`);
+      }
+      buffer = Buffer.isBuffer(dbData) ? dbData : Buffer.from(dbData);
     }
-    const buffer = await fs.promises.readFile(fullPath);
 
     // 3. 完整性驗證 (SHA-256 比對)
     const computedHash = crypto.createHash('sha256').update(buffer).digest('hex');
@@ -98,7 +105,7 @@ export async function processDocument(documentId) {
       ]);
     }
 
-    // 更新文件狀態為 completed
+    // 更新文件狀態為 completed（同步確保 file_data, mime_type, file_size 已寫入資料庫）
     const updateDocSql = `
       UPDATE documents
       SET status = 'completed',
@@ -109,6 +116,9 @@ export async function processDocument(documentId) {
           page_count = $4,
           ocr_used = $5,
           processing_progress = 100,
+          file_data = COALESCE(file_data, $6),
+          mime_type = COALESCE(mime_type, $7),
+          file_size = COALESCE(file_size, $8),
           updated_at = NOW()
       WHERE id = $3 AND status = 'processing';
     `;
@@ -118,6 +128,9 @@ export async function processDocument(documentId) {
       doc.id,
       pageCount,
       ocrUsed,
+      buffer,
+      doc.mime_type || null,
+      buffer.length,
     ]);
 
     if (updateRes.rowCount !== 1) {

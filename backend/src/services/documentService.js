@@ -18,7 +18,7 @@ export const ALLOWED_EXTENSIONS = {
   '.webp': 'image/webp',
 };
 
-export const MAX_FILE_SIZE_BYTES = 20 * 1024 * 1024; // 20 MB
+export const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024; // 10 MB (防止 512MB RAM 溢位)
 
 /**
  * 標準化文件標籤陣列 (支援字串、逗號分隔字串、JSON 陣列或字串陣列)
@@ -152,7 +152,7 @@ export async function uploadDocument({ userId, file, courseId = null, tags = [] 
 
   // 1. 檔案大小檢查
   if (file.size > MAX_FILE_SIZE_BYTES) {
-    const err = new Error(`檔案大小 (${(file.size / (1024 * 1024)).toFixed(2)}MB) 超過系統上限 20MB`);
+    const err = new Error('檔案大小不可超過 10MB');
     err.code = 'FILE_TOO_LARGE';
     err.status = 400;
     throw err;
@@ -172,16 +172,18 @@ export async function uploadDocument({ userId, file, courseId = null, tags = [] 
   const fileStorageName = `${uuidv4()}${ext}`;
   const relativePath = path.posix.join('users', userId, docId, fileStorageName);
 
-  // 3. 持久化寫入儲存層 (計算 SHA-256 Checksum)
-  const saveResult = await storageAdapter.saveFile(relativePath, file.buffer);
+  const fileBuffer = Buffer.isBuffer(file.buffer) ? file.buffer : Buffer.from(file.buffer);
 
-  // 4. 寫入 documents 資料表
+  // 3. 持久化寫入儲存層 (計算 SHA-256 Checksum)
+  const saveResult = await storageAdapter.saveFile(relativePath, fileBuffer);
+
+  // 4. 寫入 documents 資料表（同步將二進位檔案存入 file_data BYTEA，防止雲端臨時磁碟重建後遺失）
   const insertSql = `
     INSERT INTO documents (
       id, user_id, course_id, original_filename, storage_path, file_size,
       mime_type, file_extension, checksum_sha256, status, processing_version,
-      retry_count, reprocess_count, tags
-    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending', 1, 0, 0, $10)
+      retry_count, reprocess_count, tags, file_data
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending', 1, 0, 0, $10, $11)
     RETURNING id, user_id, course_id, original_filename, storage_path, file_size,
               mime_type, file_extension, checksum_sha256, status, processing_version,
               tags, created_at, updated_at;
@@ -199,6 +201,7 @@ export async function uploadDocument({ userId, file, courseId = null, tags = [] 
       ext,
       saveResult.checksum,
       normalizedTags,
+      fileBuffer,
     ]);
     return res.rows[0];
   } catch (err) {
@@ -420,4 +423,44 @@ export async function deleteDocument({ id, userId }) {
   }
 
   return true;
+}
+
+/**
+ * 僅針對單一文件查詢資料庫中暫存的二進位內容 (BYTEA)
+ * @param {Object} params
+ * @param {string} params.id
+ * @param {string} params.userId
+ * @returns {Promise<{ fileData: Buffer|null, mimeType: string|null, fileSize: number|null }>}
+ */
+export async function getDocumentBinary({ id, userId }) {
+  const sql = `
+    SELECT file_data, mime_type, file_size
+    FROM documents
+    WHERE id = $1 AND user_id = $2;
+  `;
+  const res = await query(sql, [id, userId]);
+  if (res.rowCount === 0) {
+    return { fileData: null, mimeType: null, fileSize: null };
+  }
+  const row = res.rows[0];
+  return {
+    fileData: row.file_data ? (Buffer.isBuffer(row.file_data) ? row.file_data : Buffer.from(row.file_data)) : null,
+    mimeType: row.mime_type || null,
+    fileSize: row.file_size ?? null,
+  };
+}
+
+/**
+ * 清除使用者名下所有講義的 file_data 二進位資料，保留純文字切片與 AI 問答能力
+ * @param {string} userId
+ * @returns {Promise<{ purgedCount: number }>}
+ */
+export async function purgeUserDocumentBinaries(userId) {
+  const sql = `
+    UPDATE documents
+    SET file_data = NULL, updated_at = NOW()
+    WHERE user_id = $1 AND file_data IS NOT NULL;
+  `;
+  const res = await query(sql, [userId]);
+  return { purgedCount: res.rowCount || 0 };
 }

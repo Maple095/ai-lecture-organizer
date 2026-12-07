@@ -6,7 +6,7 @@ import crypto from 'crypto';
 import { Readable } from 'stream';
 import { createApp } from '../src/app.js';
 import { LocalStorageAdapter, storageAdapter } from '../src/storage/index.js';
-import { ALLOWED_EXTENSIONS, fixFilenameEncoding, sanitizeFilename } from '../src/services/documentService.js';
+import { ALLOWED_EXTENSIONS, MAX_FILE_SIZE_BYTES, fixFilenameEncoding, sanitizeFilename } from '../src/services/documentService.js';
 import { pool } from '../src/db/index.js';
 
 describe('Step 3: Document Management System Tests', () => {
@@ -242,6 +242,121 @@ describe('Step 3: Document Management System Tests', () => {
       expect(res.headers['content-disposition']).toContain('inline');
       expect(res.headers['x-content-type-options']).toBe('nosniff');
       expect(res.body.toString()).toBe('Mock PDF Stream');
+    });
+
+    test('POST /api/documents/upload should enforce 10MB limit and return friendly error', async () => {
+      expect(MAX_FILE_SIZE_BYTES).toBe(10 * 1024 * 1024);
+      const over10Mb = Buffer.alloc(10 * 1024 * 1024 + 1024, 'a');
+
+      const res = await request(authApp)
+        .post('/api/documents/upload')
+        .attach('file', over10Mb, 'too_large.pdf');
+
+      expect(res.status).toBe(400);
+      expect(res.body.success).toBe(false);
+      expect(res.body.error.code).toBe('FILE_TOO_LARGE');
+      expect(res.body.error.message).toBe('檔案大小不可超過 10MB');
+    });
+
+    test('GET /api/documents should never select file_data or SELECT *', async () => {
+      let capturedSql = '';
+      jest.spyOn(pool, 'query').mockImplementation(async (sql) => {
+        if (typeof sql === 'string' && sql.includes('SELECT COUNT(*)')) {
+          return { rowCount: 1, rows: [{ total: '0' }] };
+        }
+        if (typeof sql === 'string' && sql.includes('FROM documents')) {
+          capturedSql = sql;
+          return { rowCount: 0, rows: [] };
+        }
+        return { rowCount: 0, rows: [] };
+      });
+
+      const res = await request(authApp).get('/api/documents');
+      expect(res.status).toBe(200);
+      expect(capturedSql).not.toContain('SELECT *');
+      expect(capturedSql).not.toContain('file_data');
+    });
+
+    test('GET /api/documents/:id/preview and /download should fallback to PostgreSQL BYTEA when disk file is missing', async () => {
+      const pdfBuffer = Buffer.from('%PDF-1.4 DB Fallback Content');
+      const mockDoc = {
+        id: 'doc-db-fallback-1',
+        user_id: mockUserId,
+        original_filename: '雲端備份講義.pdf',
+        storage_path: 'missing/on/ephemeral/disk.pdf',
+        file_size: pdfBuffer.length,
+        mime_type: 'application/pdf',
+        file_extension: '.pdf',
+        checksum_sha256: 'mock-sha-256',
+      };
+
+      jest.spyOn(pool, 'query').mockImplementation(async (sql) => {
+        if (typeof sql === 'string' && sql.includes('SELECT file_data, mime_type, file_size')) {
+          return {
+            rowCount: 1,
+            rows: [{ file_data: pdfBuffer, mime_type: 'application/pdf', file_size: pdfBuffer.length }],
+          };
+        }
+        if (typeof sql === 'string' && sql.includes('SELECT id, user_id')) {
+          return { rowCount: 1, rows: [mockDoc] };
+        }
+        return { rowCount: 0, rows: [] };
+      });
+
+      const previewRes = await request(authApp).get('/api/documents/doc-db-fallback-1/preview');
+      expect(previewRes.status).toBe(200);
+      expect(previewRes.headers['content-type']).toContain('application/pdf');
+      expect(previewRes.headers['content-disposition']).toContain('inline');
+      expect(previewRes.headers['content-disposition']).toContain(encodeURIComponent('雲端備份講義.pdf'));
+      expect(previewRes.body.toString()).toBe('%PDF-1.4 DB Fallback Content');
+
+      const downloadRes = await request(authApp).get('/api/documents/doc-db-fallback-1/download');
+      expect(downloadRes.status).toBe(200);
+      expect(downloadRes.headers['content-disposition']).toContain('attachment');
+      expect(downloadRes.body.toString()).toBe('%PDF-1.4 DB Fallback Content');
+    });
+
+    test('GET /api/documents/:id/preview should return 404 expired message when both disk and BYTEA are missing', async () => {
+      const mockDoc = {
+        id: 'doc-expired-1',
+        user_id: mockUserId,
+        original_filename: '已失效講義.pdf',
+        storage_path: 'missing/on/disk.pdf',
+        file_size: 100,
+        mime_type: 'application/pdf',
+        file_extension: '.pdf',
+        checksum_sha256: 'mock-sha-256',
+      };
+
+      jest.spyOn(pool, 'query').mockImplementation(async (sql) => {
+        if (typeof sql === 'string' && sql.includes('SELECT file_data, mime_type, file_size')) {
+          return { rowCount: 1, rows: [{ file_data: null, mime_type: 'application/pdf', file_size: 100 }] };
+        }
+        if (typeof sql === 'string' && sql.includes('SELECT id, user_id')) {
+          return { rowCount: 1, rows: [mockDoc] };
+        }
+        return { rowCount: 0, rows: [] };
+      });
+
+      const res = await request(authApp).get('/api/documents/doc-expired-1/preview');
+      expect(res.status).toBe(404);
+      expect(res.body.success).toBe(false);
+      expect(res.body.error.message).toBe('此舊檔案已失效，請重新上傳');
+    });
+
+    test('DELETE /api/documents/storage/purge-binary should clear file_data for current user', async () => {
+      jest.spyOn(pool, 'query').mockImplementation(async (sql, params) => {
+        if (typeof sql === 'string' && sql.includes('SET file_data = NULL')) {
+          expect(params).toEqual([mockUserId]);
+          return { rowCount: 3, rows: [] };
+        }
+        return { rowCount: 0, rows: [] };
+      });
+
+      const res = await request(authApp).delete('/api/documents/storage/purge-binary');
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.data.purgedCount).toBe(3);
     });
   });
 });

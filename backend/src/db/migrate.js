@@ -178,6 +178,11 @@ CREATE INDEX IF NOT EXISTS "idx_documents_tags" ON "documents" USING GIN("tags")
 ALTER TABLE "documents" ADD COLUMN IF NOT EXISTS "page_count" integer;
 ALTER TABLE "documents" ADD COLUMN IF NOT EXISTS "ocr_used" boolean NOT NULL DEFAULT false;
 ALTER TABLE "documents" ADD COLUMN IF NOT EXISTS "processing_progress" integer NOT NULL DEFAULT 0;
+
+-- Phase 2 架構優化：PostgreSQL BYTEA 檔案持久化（防 Render 臨時磁碟重置遺失）
+ALTER TABLE "documents" ADD COLUMN IF NOT EXISTS "file_data" BYTEA;
+ALTER TABLE "documents" ADD COLUMN IF NOT EXISTS "mime_type" VARCHAR(100);
+ALTER TABLE "documents" ADD COLUMN IF NOT EXISTS "file_size" INTEGER;
 `;
 
 export async function runMigration() {

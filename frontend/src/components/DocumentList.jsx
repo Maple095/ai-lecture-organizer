@@ -22,6 +22,7 @@ export default function DocumentList({
   const [editCourseId, setEditCourseId] = useState('');
   const [editTagsText, setEditTagsText] = useState('');
   const [savingMeta, setSavingMeta] = useState(false);
+  const [purgingBinary, setPurgingBinary] = useState(false);
 
   const loadDocuments = useCallback(async () => {
     try {
@@ -149,6 +150,27 @@ export default function DocumentList({
     }
   }
 
+  async function handlePurgeBinary() {
+    if (!window.confirm('確定要釋放所有講義的原始檔案（PDF/圖片）資料庫空間嗎？\n\n清理後仍會完整保留已解析的純文字切片與 AI 問答、全文搜尋功能；僅原始檔案預覽與下載需重新上傳。')) {
+      return;
+    }
+
+    try {
+      setPurgingBinary(true);
+      const res = await apiFetch('/api/documents/storage/purge-binary', { method: 'DELETE' });
+      const json = await res.json();
+      if (res.ok && json.success) {
+        alert(json.message || `已釋放 ${json.data?.purgedCount ?? 0} 份講義的原始檔案空間`);
+      } else {
+        alert(json.error?.message || '釋放空間失敗');
+      }
+    } catch (err) {
+      alert(`釋放空間時發生錯誤: ${err.message}`);
+    } finally {
+      setPurgingBinary(false);
+    }
+  }
+
   // 收集目前清單中的所有標籤供快速篩選
   const availableTags = Array.from(
     new Set(documents.flatMap(doc => (Array.isArray(doc.tags) ? doc.tags : [])))
@@ -175,9 +197,21 @@ export default function DocumentList({
         <h3 style={{ fontSize: '1.1rem', fontWeight: 600, color: 'var(--primary)', margin: 0 }}>
           📚 我的講義與檔案列表 ({documents.length})
         </h3>
-        <button className="secondary" onClick={loadDocuments} style={{ fontSize: '0.8rem' }}>
-          重新整理
-        </button>
+        <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+          <button
+            type="button"
+            className="secondary"
+            onClick={handlePurgeBinary}
+            disabled={purgingBinary || documents.length === 0}
+            title="清除資料庫中的原始檔案二進位內容，保留純文字切片與 AI 問答功能"
+            style={{ fontSize: '0.8rem', color: '#b45309', borderColor: '#fde68a', backgroundColor: '#fffbeb' }}
+          >
+            {purgingBinary ? '清理中...' : '🧹 釋放原始檔空間'}
+          </button>
+          <button className="secondary" onClick={loadDocuments} style={{ fontSize: '0.8rem' }}>
+            重新整理
+          </button>
+        </div>
       </div>
 
       {/* 篩選與排序工具列 */}
