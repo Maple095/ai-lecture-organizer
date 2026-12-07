@@ -1,11 +1,21 @@
 import { createApp } from './app.js';
 import { config } from './config/index.js';
 import { pool } from './db/index.js';
+import { runMigration } from './db/migrate.js';
 
 const app = createApp();
 
 const PORT = process.env.PORT || config.port || 3000;
 const HOST = '0.0.0.0';
+
+// 啟動時自動執行冪等資料庫遷移 (Idempotent Migration)
+if (config.env !== 'test') {
+  try {
+    await runMigration();
+  } catch (err) {
+    console.error('[Startup Migration Warning] Failed to run automatic migration:', err.message);
+  }
+}
 
 const server = app.listen(PORT, HOST, () => {
   console.log(`[Server] AI Cloud Lecture Platform backend listening on http://${HOST}:${PORT} (env: ${config.env})`);

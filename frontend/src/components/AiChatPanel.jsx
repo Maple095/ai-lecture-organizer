@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import MarkdownRenderer from './MarkdownRenderer';
+import { apiFetch } from '../utils/api';
 
 export default function AiChatPanel() {
   const [question, setQuestion] = useState('');
@@ -91,10 +92,9 @@ export default function AiChatPanel() {
         if (modelName.trim()) payload.model = modelName.trim();
       }
 
-      const res = await fetch('/api/chat/ask', {
+      const res = await apiFetch('/api/chat/ask', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
         body: JSON.stringify(payload),
       });
 

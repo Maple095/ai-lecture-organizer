@@ -157,9 +157,18 @@ export async function getChatMessages({ sessionId, userId }) {
 }
 
 /**
- * 儲存一筆對話訊息
+ * 儲存一筆對話訊息 (強制校驗 Session 所屬權，防止跨租戶寫入)
  */
 export async function saveChatMessage({ sessionId, userId, role, content, sourceChunks = null }) {
+  const checkSql = `SELECT id FROM chat_sessions WHERE id = $1 AND user_id = $2;`;
+  const checkRes = await query(checkSql, [sessionId, userId]);
+  if (checkRes.rowCount === 0) {
+    const err = new Error('查無此對話紀錄或無權限寫入');
+    err.code = 'SESSION_NOT_FOUND';
+    err.status = 404;
+    throw err;
+  }
+
   const msgId = uuidv4();
   const sql = `
     INSERT INTO chat_messages (id, session_id, user_id, role, content, source_chunks)
@@ -174,5 +183,7 @@ export async function saveChatMessage({ sessionId, userId, role, content, source
     content,
     sourceChunks ? JSON.stringify(sourceChunks) : null
   ]);
+
+  await query(`UPDATE chat_sessions SET updated_at = NOW() WHERE id = $1 AND user_id = $2;`, [sessionId, userId]);
   return res.rows[0];
 }

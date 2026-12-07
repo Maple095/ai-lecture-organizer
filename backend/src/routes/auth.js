@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { registerUser, loginUser, getUserById } from '../services/authService.js';
 import { requireAuth } from '../middlewares/auth.js';
 import { successResponse, errorResponse } from '../utils/response.js';
+import { signJwt } from '../utils/jwt.js';
 
 const router = Router();
 
@@ -14,12 +15,18 @@ router.post('/register', async (req, res, next) => {
     const { email, password, displayName } = req.body;
     const user = await registerUser({ email, password, displayName });
 
-    // 自動建立 Session 登入態
+    // 自動建立 Session 登入態與簽發 JWT Token
     req.session.userId = user.id;
     req.session.userEmail = user.email;
     req.session.userDisplayName = user.displayName;
 
-    return successResponse(res, user, 201, '註冊成功並已自動登入');
+    const token = signJwt({
+      sub: user.id,
+      email: user.email,
+      displayName: user.displayName,
+    });
+
+    return successResponse(res, { ...user, token }, 201, '註冊成功並已自動登入');
   } catch (err) {
     if (err.status) {
       return errorResponse(res, err.code, err.message, err.status);
@@ -37,12 +44,18 @@ router.post('/login', async (req, res, next) => {
     const { email, password } = req.body;
     const user = await loginUser({ email, password });
 
-    // 設定 Session
+    // 設定 Session 並簽發 JWT Token
     req.session.userId = user.id;
     req.session.userEmail = user.email;
     req.session.userDisplayName = user.displayName;
 
-    return successResponse(res, user, 200, '登入成功');
+    const token = signJwt({
+      sub: user.id,
+      email: user.email,
+      displayName: user.displayName,
+    });
+
+    return successResponse(res, { ...user, token }, 200, '登入成功');
   } catch (err) {
     if (err.status) {
       return errorResponse(res, err.code, err.message, err.status);

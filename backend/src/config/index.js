@@ -25,6 +25,11 @@ export const config = {
     secret: process.env.SESSION_SECRET || 'dev_session_secret_change_in_production_min_32_chars',
     maxAge: 7 * 24 * 60 * 60 * 1000, // 7 天
   },
+
+  jwt: {
+    secret: process.env.JWT_SECRET || process.env.SESSION_SECRET || 'dev_session_secret_change_in_production_min_32_chars',
+    expiresInSeconds: 7 * 24 * 60 * 60, // 7 天
+  },
   
   storage: {
     driver: process.env.STORAGE_DRIVER || 'local',

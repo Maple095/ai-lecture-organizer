@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
+import { apiFetch, setAuthToken } from '../utils/api';
 
 const AuthContext = createContext(null);
 
@@ -7,18 +8,22 @@ export function AuthProvider({ children }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
-  // 頁面載入時自動確認既有 Session
+  // 頁面載入時自動確認既有 JWT Token 或 Session
   useEffect(() => {
     async function checkAuth() {
       try {
         setLoading(true);
-        const res = await fetch('/api/auth/me');
+        const res = await apiFetch('/api/auth/me');
         if (res.ok) {
           const json = await res.json();
           if (json.success) {
             setUser(json.data);
+          } else {
+            setAuthToken('');
+            setUser(null);
           }
         } else {
+          setAuthToken('');
           setUser(null);
         }
       } catch (err) {
@@ -32,11 +37,11 @@ export function AuthProvider({ children }) {
     checkAuth();
   }, []);
 
-  // 登入
+  // 登入並保存 JWT Token
   async function login(email, password) {
     setError(null);
     try {
-      const res = await fetch('/api/auth/login', {
+      const res = await apiFetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, password }),
@@ -47,6 +52,9 @@ export function AuthProvider({ children }) {
         throw new Error(json.error?.message || '登入失敗，請確認帳號密碼');
       }
 
+      if (json.data?.token) {
+        setAuthToken(json.data.token);
+      }
       setUser(json.data);
       return json.data;
     } catch (err) {
@@ -55,11 +63,11 @@ export function AuthProvider({ children }) {
     }
   }
 
-  // 註冊
+  // 註冊並保存 JWT Token
   async function register(email, password, displayName) {
     setError(null);
     try {
-      const res = await fetch('/api/auth/register', {
+      const res = await apiFetch('/api/auth/register', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, password, displayName }),
@@ -70,6 +78,9 @@ export function AuthProvider({ children }) {
         throw new Error(json.error?.message || '註冊失敗');
       }
 
+      if (json.data?.token) {
+        setAuthToken(json.data.token);
+      }
       setUser(json.data);
       return json.data;
     } catch (err) {
@@ -78,13 +89,14 @@ export function AuthProvider({ children }) {
     }
   }
 
-  // 登出
+  // 登出並清除 JWT Token
   async function logout() {
     try {
-      await fetch('/api/auth/logout', { method: 'POST' });
+      await apiFetch('/api/auth/logout', { method: 'POST' });
     } catch (err) {
       console.error('Logout error:', err);
     } finally {
+      setAuthToken('');
       setUser(null);
     }
   }

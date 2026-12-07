@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import Layout from './components/Layout';
+import AuthPanel from './components/AuthPanel';
 import DocumentUpload from './components/DocumentUpload';
 import DocumentList from './components/DocumentList';
 import SearchPanel from './components/SearchPanel';
@@ -32,7 +33,7 @@ function MainDashboard() {
             </h2>
             <p style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>
               {user
-                ? `已登入：${user.email} (多租戶資料隔離已啟用)`
+                ? `已登入：${user.email} (JWT 驗證與多租戶資料隔離已啟用)`
                 : '請先登入或註冊，以管理您的個人講義並享有 AI 智慧問答。'}
             </p>
           </div>
@@ -146,14 +147,17 @@ function MainDashboard() {
             )}
           </>
         ) : (
-          <div className="card" style={{ textAlign: 'center', padding: '3.5rem 1.5rem' }}>
-            <div style={{ fontSize: '3rem', marginBottom: '1rem' }}>🔐</div>
-            <h3 style={{ fontSize: '1.3rem', fontWeight: 600, marginBottom: '0.5rem' }}>
-              請登入以開啟個人知識管理
-            </h3>
-            <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', maxWidth: '520px', margin: '0 auto 1.5rem auto' }}>
-              平台提供原始檔案持久化安全儲存、多格式解析、中文 2-gram 全文檢索，以及具備講義來源佐證的 AI 知識問答。
-            </p>
+          <div className="card" style={{ maxWidth: '460px', margin: '1.5rem auto', padding: '2rem' }}>
+            <div style={{ textAlign: 'center', marginBottom: '1.25rem' }}>
+              <div style={{ fontSize: '2.5rem', marginBottom: '0.5rem' }}>🔐</div>
+              <h3 style={{ fontSize: '1.25rem', fontWeight: 700, color: 'var(--primary)', marginBottom: '0.35rem' }}>
+                開啟您的個人知識管理空間
+              </h3>
+              <p style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>
+                登入或註冊以管理個人講義、全文檢索並使用 AI 智慧問答。
+              </p>
+            </div>
+            <AuthPanel embedded />
           </div>
         )}
       </div>

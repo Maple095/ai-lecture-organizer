@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { apiFetch, getDocumentActionUrl } from '../utils/api';
 
 export default function SearchPanel() {
   const [query, setQuery] = useState('');
@@ -16,7 +17,7 @@ export default function SearchPanel() {
       setLoading(true);
       setError(null);
       const url = `/api/search?q=${encodeURIComponent(query.trim())}&mode=${mode}&limit=20`;
-      const res = await fetch(url);
+      const res = await apiFetch(url);
       const json = await res.json();
 
       if (res.ok && json.success) {
@@ -154,7 +155,7 @@ export default function SearchPanel() {
                         相關度: {parseFloat(item.rank).toFixed(3)}
                       </span>
                       <a
-                        href={`/api/documents/${item.document_id}/download`}
+                        href={getDocumentActionUrl(item.document_id, 'download')}
                         download
                         style={{ fontSize: '0.75rem', fontWeight: 500 }}
                       >

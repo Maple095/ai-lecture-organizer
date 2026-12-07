@@ -4,6 +4,8 @@ import bcrypt from 'bcryptjs';
 import { createApp } from '../src/app.js';
 import { isValidEmail } from '../src/services/authService.js';
 import { requireAuth } from '../src/middlewares/auth.js';
+import { signJwt, verifyJwt } from '../src/utils/jwt.js';
+import { saveChatMessage } from '../src/services/aiService.js';
 import { pool } from '../src/db/index.js';
 
 describe('Step 2: Authentication & User Isolation Tests', () => {
@@ -66,6 +68,48 @@ describe('Step 2: Authentication & User Isolation Tests', () => {
         displayName: 'Test Student',
       });
       expect(mockNext).toHaveBeenCalled();
+    });
+
+    test('should authenticate via Authorization: Bearer <token>', () => {
+      const token = signJwt({
+        sub: 'jwt-user-uuid',
+        email: 'jwt@test.com',
+        displayName: 'JWT Student',
+      });
+      const mockReq = {
+        headers: { authorization: `Bearer ${token}` },
+        session: null,
+      };
+      const mockRes = {};
+      const mockNext = jest.fn();
+
+      requireAuth(mockReq, mockRes, mockNext);
+
+      expect(mockReq.user).toEqual({
+        id: 'jwt-user-uuid',
+        email: 'jwt@test.com',
+        displayName: 'JWT Student',
+      });
+      expect(mockNext).toHaveBeenCalled();
+    });
+
+    test('should reject invalid or expired Bearer token with 401', () => {
+      const expiredToken = signJwt({ sub: 'u1', email: 'a@b.com' }, -10);
+      const mockReq = {
+        headers: { authorization: `Bearer ${expiredToken}` },
+        session: null,
+      };
+      const mockRes = {
+        status: jest.fn().mockReturnThis(),
+        json: jest.fn(),
+      };
+      const mockNext = jest.fn();
+
+      requireAuth(mockReq, mockRes, mockNext);
+
+      expect(mockRes.status).toHaveBeenCalledWith(401);
+      expect(mockNext).not.toHaveBeenCalled();
+      expect(() => verifyJwt('invalid.token.value')).toThrow();
     });
   });
 
@@ -133,6 +177,8 @@ describe('Step 2: Authentication & User Isolation Tests', () => {
       expect(res.body.success).toBe(true);
       expect(res.body.data.id).toBe(fakeUser.id);
       expect(res.body.data.email).toBe(fakeUser.email);
+      expect(typeof res.body.data.token).toBe('string');
+      expect(res.body.data.token.split('.').length).toBe(3);
       expect(res.headers['set-cookie']).toBeDefined();
     });
 
@@ -178,7 +224,40 @@ describe('Step 2: Authentication & User Isolation Tests', () => {
       expect(res.body.success).toBe(true);
       expect(res.body.data.id).toBe(fakeUser.id);
       expect(res.body.data.email).toBe(fakeUser.email);
+      expect(typeof res.body.data.token).toBe('string');
+      expect(verifyJwt(res.body.data.token).sub).toBe(fakeUser.id);
       expect(res.headers['set-cookie']).toBeDefined();
+    });
+
+    test('GET /api/auth/me should succeed with valid Bearer JWT token', async () => {
+      const token = signJwt({
+        sub: 'bearer-user-1',
+        email: 'bearer@example.com',
+        displayName: 'Bearer User',
+      });
+      jest.spyOn(pool, 'query').mockImplementation(async (sql, params) => {
+        if (typeof sql === 'string' && sql.includes('FROM users WHERE id = $1')) {
+          expect(params[0]).toBe('bearer-user-1');
+          return {
+            rowCount: 1,
+            rows: [{
+              id: 'bearer-user-1',
+              email: 'bearer@example.com',
+              display_name: 'Bearer User',
+              created_at: new Date().toISOString(),
+            }],
+          };
+        }
+        return { rowCount: 0, rows: [] };
+      });
+
+      const res = await request(app)
+        .get('/api/auth/me')
+        .set('Authorization', `Bearer ${token}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.data.id).toBe('bearer-user-1');
     });
 
     test('GET /api/auth/me should return 401 when no session provided', async () => {
@@ -192,6 +271,26 @@ describe('Step 2: Authentication & User Isolation Tests', () => {
       const res = await request(app).post('/api/auth/logout');
       expect(res.status).toBe(200);
       expect(res.body.success).toBe(true);
+    });
+
+    test('saveChatMessage should reject writing to another user chat session (multi-tenant isolation)', async () => {
+      jest.spyOn(pool, 'query').mockImplementation(async (sql, params) => {
+        if (typeof sql === 'string' && sql.includes('FROM chat_sessions WHERE id = $1 AND user_id = $2')) {
+          expect(params).toEqual(['other-user-session', 'user-a']);
+          return { rowCount: 0, rows: [] };
+        }
+        return { rowCount: 0, rows: [] };
+      });
+
+      await expect(saveChatMessage({
+        sessionId: 'other-user-session',
+        userId: 'user-a',
+        role: 'user',
+        content: 'Unauthorized attempt',
+      })).rejects.toMatchObject({
+        code: 'SESSION_NOT_FOUND',
+        status: 404,
+      });
     });
   });
 });

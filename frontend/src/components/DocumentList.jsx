@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { apiFetch, getDocumentActionUrl } from '../utils/api';
 
 export default function DocumentList({ refreshTrigger }) {
   const [documents, setDocuments] = useState([]);
@@ -9,7 +10,7 @@ export default function DocumentList({ refreshTrigger }) {
     try {
       setLoading(true);
       setError(null);
-      const res = await fetch('/api/documents?page=1&limit=50');
+      const res = await apiFetch('/api/documents?page=1&limit=50');
       const json = await res.json();
       if (res.ok && json.success) {
         setDocuments(json.data.items || []);
@@ -33,7 +34,7 @@ export default function DocumentList({ refreshTrigger }) {
     }
 
     try {
-      const res = await fetch(`/api/documents/${id}`, { method: 'DELETE' });
+      const res = await apiFetch(`/api/documents/${id}`, { method: 'DELETE' });
       const json = await res.json();
       if (res.ok && json.success) {
         setDocuments(prev => prev.filter(doc => doc.id !== id));
@@ -119,7 +120,7 @@ export default function DocumentList({ refreshTrigger }) {
                   <td style={{ padding: '0.75rem 0.5rem', textAlign: 'right' }}>
                     <div style={{ display: 'inline-flex', gap: '0.35rem' }}>
                       <a
-                        href={`/api/documents/${doc.id}/download`}
+                        href={getDocumentActionUrl(doc.id, 'download')}
                         download
                         style={{
                           fontSize: '0.75rem',
@@ -135,7 +136,7 @@ export default function DocumentList({ refreshTrigger }) {
                       </a>
                       <button
                         type="button"
-                        onClick={() => window.open(`/api/documents/${doc.id}/preview`, '_blank')}
+                        onClick={() => window.open(getDocumentActionUrl(doc.id, 'preview'), '_blank')}
                         style={{
                           fontSize: '0.75rem',
                           padding: '0.25rem 0.5rem',
