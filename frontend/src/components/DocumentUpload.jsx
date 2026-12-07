@@ -6,6 +6,7 @@ export default function DocumentUpload({ onUploadSuccess, courses = [], selected
   const [courseId, setCourseId] = useState('');
   const [tagsInput, setTagsInput] = useState('');
   const [uploading, setUploading] = useState(false);
+  const [uploadStage, setUploadStage] = useState(''); // '' | 'uploading' | 'processing' | 'done'
   const [error, setError] = useState(null);
   const [successMsg, setSuccessMsg] = useState('');
   const fileInputRef = useRef(null);
@@ -42,6 +43,7 @@ export default function DocumentUpload({ onUploadSuccess, courses = [], selected
 
     try {
       setUploading(true);
+      setUploadStage('uploading');
       setError(null);
       setSuccessMsg('');
 
@@ -64,12 +66,48 @@ export default function DocumentUpload({ onUploadSuccess, courses = [], selected
         throw new Error(json.error?.message || '上傳失敗');
       }
 
-      setSuccessMsg(`「${file.name}」上傳成功，已持久化保存！`);
+      const uploadedName = file.name;
+      const docId = json.data?.id;
       setFile(null);
       setTagsInput('');
       if (fileInputRef.current) fileInputRef.current.value = '';
       if (onUploadSuccess) onUploadSuccess(json.data);
+
+      // 追蹤背景文字擷取與 OCR 狀態，給予清晰階段回饋
+      setUploadStage('processing');
+      setSuccessMsg(`「${uploadedName}」已上傳，正在進行文字擷取 / OCR 辨識中...`);
+
+      if (docId) {
+        let attempts = 0;
+        const pollTimer = setInterval(async () => {
+          attempts += 1;
+          try {
+            const statusRes = await apiFetch(`/api/documents/${docId}`);
+            if (statusRes.ok) {
+              const statusJson = await statusRes.json();
+              const doc = statusJson.data;
+              if (doc?.status === 'completed') {
+                clearInterval(pollTimer);
+                setUploadStage('done');
+                setSuccessMsg(`「${uploadedName}」上傳與${doc.ocr_used ? ' OCR 辨識' : '文字擷取'}完成！`);
+                if (onUploadSuccess) onUploadSuccess(doc);
+              } else if (doc?.status === 'failed') {
+                clearInterval(pollTimer);
+                setUploadStage('');
+                setError(`解析失敗：${doc.error_message || '未知錯誤'}`);
+              }
+            }
+          } catch {
+            // ignore poll error
+          }
+          if (attempts >= 20) {
+            clearInterval(pollTimer);
+            setUploadStage('done');
+          }
+        }, 1500);
+      }
     } catch (err) {
+      setUploadStage('');
       setError(err.message);
     } finally {
       setUploading(false);
@@ -96,6 +134,32 @@ export default function DocumentUpload({ onUploadSuccess, courses = [], selected
           marginBottom: '1rem'
         }}>
           {error}
+        </div>
+      )}
+
+      {uploadStage && (
+        <div style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: '0.5rem',
+          fontSize: '0.78rem',
+          marginBottom: '0.75rem',
+          padding: '0.5rem 0.75rem',
+          borderRadius: '8px',
+          backgroundColor: 'var(--surface-muted)',
+          border: '1px solid var(--border-color)',
+        }}>
+          <span style={{ fontWeight: uploadStage === 'uploading' ? 700 : 500, color: uploadStage === 'uploading' ? 'var(--primary)' : 'var(--success)' }}>
+            {uploadStage === 'uploading' ? '⏳ 上傳中' : '✓ 已上傳'}
+          </span>
+          <span style={{ color: 'var(--text-muted)' }}>→</span>
+          <span style={{ fontWeight: uploadStage === 'processing' ? 700 : 500, color: uploadStage === 'processing' ? 'var(--primary)' : uploadStage === 'done' ? 'var(--success)' : 'var(--text-muted)' }}>
+            {uploadStage === 'processing' ? '🔍 文字擷取 / OCR 辨識中' : uploadStage === 'done' ? '✓ 文字擷取完成' : '文字擷取 / OCR 辨識'}
+          </span>
+          <span style={{ color: 'var(--text-muted)' }}>→</span>
+          <span style={{ fontWeight: uploadStage === 'done' ? 700 : 400, color: uploadStage === 'done' ? 'var(--success)' : 'var(--text-muted)' }}>
+            {uploadStage === 'done' ? '🎉 完成' : '完成'}
+          </span>
         </div>
       )}
 

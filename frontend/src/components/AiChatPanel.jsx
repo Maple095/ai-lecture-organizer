@@ -1,47 +1,84 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import MarkdownRenderer from './MarkdownRenderer';
-import { apiFetch, getDocumentActionUrl } from '../utils/api';
+import InteractiveQuizCard from './InteractiveQuizCard';
+import RightPreviewDrawer from './RightPreviewDrawer';
+import { readStoredAiSettings } from './AiSettingsModal';
+import { apiFetch } from '../utils/api';
 
-const WELCOME_MESSAGE = {
-  role: 'assistant',
-  content: '您好！我是您的講義 AI 助理。您可以向我詢問任何已上傳講義的相關問題，我會為您檢索講義內容並標註來源依據。若雲端環境尚未設定全域 API Key，可點擊右上角「⚙️ AI 設定」輸入個人金鑰。',
-  citations: [],
-  hasSufficientContext: true,
-  timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-};
+const QUICK_PROMPTS = [
+  { icon: '📝', label: '條列本章核心重點', prompt: '請條列整理目前講義的核心重點與主要脈絡。', mode: 'ask' },
+  { icon: '❓', label: '生成 5 題隨堂選擇題', prompt: '請根據講義內容出 5 題隨堂選擇題測驗我。', mode: 'quiz' },
+  { icon: '💡', label: '整理專有名詞對照表', prompt: '請整理講義中出現的重要專有名詞與定義對照表（使用 Markdown 表格）。', mode: 'ask' },
+  { icon: '🔍', label: '跨講義觀念比較', prompt: '請比較不同講義或章節中的相關觀念異同之處。', mode: 'ask' },
+];
 
-export default function AiChatPanel() {
+function getFileIcon(ext) {
+  const e = (ext || '').toLowerCase();
+  if (e === '.pdf') return '📄';
+  if (e === '.docx') return '📝';
+  if (e === '.pptx') return '📊';
+  if (e === '.xlsx' || e === '.csv') return '📈';
+  if (['.png', '.jpg', '.jpeg', '.webp'].includes(e)) return '🖼️';
+  return '📃';
+}
+
+function getDocStatusBadge(doc) {
+  if (doc.status === 'completed') {
+    return { text: doc.ocr_used ? 'OCR 完成' : '已完成', bg: 'var(--success-bg)', color: 'var(--success)' };
+  }
+  if (doc.status === 'processing' || doc.status === 'pending') {
+    const label = doc.processing_progress > 0 ? `OCR 處理中 ${doc.processing_progress}%` : '解析 / OCR 中';
+    return { text: label, bg: 'var(--warning-bg)', color: 'var(--warning)' };
+  }
+  if (doc.status === 'failed') {
+    return { text: '解析失敗', bg: 'var(--danger-bg)', color: 'var(--danger)' };
+  }
+  return { text: doc.status || '待處理', bg: 'var(--surface-muted)', color: 'var(--text-muted)' };
+}
+
+export default function AiChatPanel({
+  leftSidebarOpen = true,
+  onOpenAiSettings,
+  refreshTrigger = 0,
+  onDocumentsChanged,
+}) {
   const [question, setQuestion] = useState('');
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState(null);
 
   // 對話歷史 Session 狀態
   const [sessions, setSessions] = useState([]);
   const [activeSessionId, setActiveSessionId] = useState(null);
-  const [showHistory, setShowHistory] = useState(true);
+  const [messages, setMessages] = useState([]);
 
-  // 自訂 AI API Key 與端點設定 (記憶體 / SessionStorage 暫存，不存入資料庫)
-  const [showSettings, setShowSettings] = useState(false);
-  const [apiKey, setApiKey] = useState(() => sessionStorage.getItem('custom_ai_api_key') || '');
-  const [apiBaseUrl, setApiBaseUrl] = useState(() => sessionStorage.getItem('custom_ai_base_url') || '');
-  const [modelName, setModelName] = useState(() => {
-    const saved = sessionStorage.getItem('custom_ai_model') || 'gpt-4o-mini';
-    return /^gemini-1\.5/.test(saved) ? 'gemini-2.5-flash' : saved; // gemini-1.5 已下架
-  });
-
-  const [messages, setMessages] = useState([WELCOME_MESSAGE]);
-  const [expandedCitation, setExpandedCitation] = useState(null);
-
-  // 問答範圍限制 (全部講義 / 單一課程 / 單一講義)
-  const [scopeType, setScopeType] = useState('all'); // 'all' | 'course' | 'document'
-  const [selectedCourseId, setSelectedCourseId] = useState('');
-  const [selectedDocumentId, setSelectedDocumentId] = useState('');
-  const [courses, setCourses] = useState([]);
+  // 左側講義庫與檢索範圍勾選狀態
   const [documents, setDocuments] = useState([]);
+  const [checkedDocIds, setCheckedDocIds] = useState([]);
+  const [scopeMode, setScopeMode] = useState('all'); // 'all' | 'selected'
+
+  // 左側快速上傳進度狀態
+  const [uploadStage, setUploadStage] = useState(''); // '' | 'uploading' | 'processing' | 'done' | 'error'
+  const [uploadMsg, setUploadMsg] = useState('');
+  const fileInputRef = useRef(null);
+
+  // 右側預覽抽屜與複製狀態
+  const [previewState, setPreviewState] = useState(null);
+  const [copiedIdx, setCopiedIdx] = useState(null);
 
   const chatBottomRef = useRef(null);
 
-  async function loadSessions() {
+  const loadDocuments = useCallback(async () => {
+    try {
+      const res = await apiFetch('/api/documents?page=1&limit=100');
+      if (res.ok) {
+        const json = await res.json();
+        if (json.success) setDocuments(json.data?.items || []);
+      }
+    } catch {
+      // ignore load errors
+    }
+  }, []);
+
+  const loadSessions = useCallback(async () => {
     try {
       const res = await apiFetch('/api/chat/sessions');
       if (res.ok) {
@@ -51,37 +88,118 @@ export default function AiChatPanel() {
         }
       }
     } catch {
-      // ignore session load errors
+      // ignore load errors
+    }
+  }, []);
+
+  useEffect(() => {
+    loadDocuments();
+    loadSessions();
+  }, [loadDocuments, loadSessions, refreshTrigger]);
+
+  // 有講義處理中時靜默輪詢更新 OCR 進度
+  const hasProcessingDoc = documents.some((d) => d.status === 'pending' || d.status === 'processing');
+  useEffect(() => {
+    if (!hasProcessingDoc) return undefined;
+    const timer = setInterval(loadDocuments, 2500);
+    return () => clearInterval(timer);
+  }, [hasProcessingDoc, loadDocuments]);
+
+  useEffect(() => {
+    chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages, loading]);
+
+  function toggleDocCheck(docId, e) {
+    e.stopPropagation();
+    setCheckedDocIds((prev) => {
+      const next = prev.includes(docId) ? prev.filter((id) => id !== docId) : [...prev, docId];
+      if (next.length > 0) setScopeMode('selected');
+      if (next.length === 0) setScopeMode('all');
+      return next;
+    });
+  }
+
+  async function handleQuickUpload(e) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 10 * 1024 * 1024) {
+      setUploadStage('error');
+      setUploadMsg('檔案大小不可超過 10MB');
+      e.target.value = '';
+      return;
+    }
+
+    try {
+      setUploadStage('uploading');
+      setUploadMsg(`正在上傳「${file.name}」...`);
+
+      const formData = new FormData();
+      formData.append('file', file);
+      const res = await apiFetch('/api/documents/upload', { method: 'POST', body: formData });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json.error?.message || '上傳失敗');
+      }
+
+      setUploadStage('processing');
+      setUploadMsg('文字擷取 / OCR 辨識中...');
+      await loadDocuments();
+      if (onDocumentsChanged) onDocumentsChanged();
+
+      const docId = json.data?.id;
+      if (docId) {
+        let attempts = 0;
+        const timer = setInterval(async () => {
+          attempts += 1;
+          try {
+            const sr = await apiFetch(`/api/documents/${docId}`);
+            if (sr.ok) {
+              const sj = await sr.json();
+              if (sj.data?.status === 'completed') {
+                clearInterval(timer);
+                setUploadStage('done');
+                setUploadMsg(`「${file.name}」已完成解析`);
+                loadDocuments();
+                setTimeout(() => setUploadStage(''), 4000);
+              } else if (sj.data?.status === 'failed') {
+                clearInterval(timer);
+                setUploadStage('error');
+                setUploadMsg(`解析失敗：${sj.data?.error_message || '未知錯誤'}`);
+              }
+            }
+          } catch {
+            // ignore poll error
+          }
+          if (attempts >= 20) clearInterval(timer);
+        }, 1500);
+      }
+    } catch (err) {
+      setUploadStage('error');
+      setUploadMsg(err.message);
+    } finally {
+      e.target.value = '';
     }
   }
 
-  useEffect(() => {
-    async function loadScopeOptions() {
-      try {
-        const [courseRes, docRes] = await Promise.all([
-          apiFetch('/api/courses'),
-          apiFetch('/api/documents?page=1&limit=100'),
-        ]);
-        if (courseRes.ok) {
-          const cj = await courseRes.json();
-          if (cj.success) setCourses(cj.data?.items || []);
-        }
-        if (docRes.ok) {
-          const dj = await docRes.json();
-          if (dj.success) setDocuments(dj.data?.items || []);
-        }
-      } catch {
-        // ignore scope fetch errors
+  async function handleDeleteDoc(doc, e) {
+    e.stopPropagation();
+    if (!window.confirm(`確定要刪除講義「${doc.original_filename}」嗎？`)) return;
+    try {
+      const res = await apiFetch(`/api/documents/${doc.id}`, { method: 'DELETE' });
+      if (res.ok) {
+        setDocuments((prev) => prev.filter((d) => d.id !== doc.id));
+        setCheckedDocIds((prev) => prev.filter((id) => id !== doc.id));
+        if (previewState?.documentId === doc.id) setPreviewState(null);
+        if (onDocumentsChanged) onDocumentsChanged();
       }
+    } catch {
+      // ignore error
     }
-    loadScopeOptions();
-    loadSessions();
-  }, []);
+  }
 
   function handleNewChat() {
     setActiveSessionId(null);
-    setMessages([{ ...WELCOME_MESSAGE, timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }]);
-    setExpandedCitation(null);
+    setMessages([]);
   }
 
   async function handleSelectSession(sessionId) {
@@ -91,7 +209,6 @@ export default function AiChatPanel() {
       if (!res.ok || !json.success) return;
 
       setActiveSessionId(sessionId);
-      setExpandedCitation(null);
       const loaded = (json.data || []).map((m) => ({
         role: m.role,
         content: m.content,
@@ -99,9 +216,9 @@ export default function AiChatPanel() {
         hasSufficientContext: true,
         timestamp: new Date(m.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       }));
-      setMessages(loaded.length > 0 ? loaded : [WELCOME_MESSAGE]);
+      setMessages(loaded);
     } catch {
-      // ignore load error
+      // ignore error
     }
   }
 
@@ -111,84 +228,70 @@ export default function AiChatPanel() {
       const res = await apiFetch(`/api/chat/sessions/${sessionId}`, { method: 'DELETE' });
       if (res.ok) {
         setSessions((prev) => prev.filter((s) => s.id !== sessionId));
-        if (activeSessionId === sessionId) {
-          handleNewChat();
-        }
+        if (activeSessionId === sessionId) handleNewChat();
       }
     } catch {
-      // ignore delete error
+      // ignore error
     }
   }
 
-  useEffect(() => {
-    chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, loading]);
+  async function handleSend(customText, mode = 'ask') {
+    const trimmedQ = (customText ?? question).trim();
+    if (!trimmedQ || loading) return;
 
-  function updateSetting(key, val) {
-    if (key === 'apiKey') {
-      setApiKey(val);
-      sessionStorage.setItem('custom_ai_api_key', val);
-    } else if (key === 'apiBaseUrl') {
-      setApiBaseUrl(val);
-      sessionStorage.setItem('custom_ai_base_url', val);
-    } else if (key === 'modelName') {
-      setModelName(val);
-      sessionStorage.setItem('custom_ai_model', val);
-    }
-  }
-
-  function handleClearSettings() {
-    setApiKey('');
-    setApiBaseUrl('');
-    setModelName('gpt-4o-mini');
-    sessionStorage.removeItem('custom_ai_api_key');
-    sessionStorage.removeItem('custom_ai_base_url');
-    sessionStorage.removeItem('custom_ai_model');
-  }
-
-  function applyPreset(provider) {
-    if (provider === 'gemini') {
-      updateSetting('apiBaseUrl', 'https://generativelanguage.googleapis.com/v1beta/openai/');
-      updateSetting('modelName', 'gemini-2.5-flash');
-    } else if (provider === 'openai') {
-      updateSetting('apiBaseUrl', 'https://api.openai.com/v1');
-      updateSetting('modelName', 'gpt-4o-mini');
-    } else if (provider === 'deepseek') {
-      updateSetting('apiBaseUrl', 'https://api.deepseek.com/v1');
-      updateSetting('modelName', 'deepseek-chat');
-    }
-  }
-
-  async function handleSend(customText) {
-    const textToSend = customText || question;
-    if (!textToSend.trim() || loading) return;
-
-    setError(null);
-    const userMessage = {
+    const userMsg = {
       role: 'user',
-      content: textToSend.trim(),
+      content: trimmedQ,
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
     };
 
-    setMessages(prev => [...prev, userMessage]);
-    setQuestion('');
+    setMessages((prev) => [...prev, userMsg]);
+    if (!customText) setQuestion('');
     setLoading(true);
 
     try {
-      const trimmedQ = textToSend.trim();
+      const aiSettings = readStoredAiSettings();
       const basePayload = {};
 
-      if (scopeType === 'course' && selectedCourseId) {
-        basePayload.courseId = selectedCourseId;
-      } else if (scopeType === 'document' && selectedDocumentId) {
-        basePayload.documentId = selectedDocumentId;
+      if (scopeMode === 'selected' && checkedDocIds.length > 0) {
+        // 後端單文件篩選支援 documentId；多選時優先傳入第一份或交由全部檢索
+        if (checkedDocIds.length === 1) {
+          basePayload.documentId = checkedDocIds[0];
+        } else {
+          basePayload.documentId = checkedDocIds[0];
+        }
       }
 
-      // 若使用者有填入自訂金鑰或端點，隨請求一併傳遞 (優先採用)
-      if (apiKey.trim()) {
-        basePayload.apiKey = apiKey.trim();
-        if (apiBaseUrl.trim()) basePayload.baseUrl = apiBaseUrl.trim();
-        if (modelName.trim()) basePayload.model = modelName.trim();
+      if (aiSettings.apiKey) {
+        basePayload.apiKey = aiSettings.apiKey;
+        if (aiSettings.baseUrl) basePayload.baseUrl = aiSettings.baseUrl;
+        if (aiSettings.model) basePayload.model = aiSettings.model.trim();
+      }
+
+      if (mode === 'quiz') {
+        const res = await apiFetch('/api/chat/quiz', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(basePayload),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+          const err = new Error(data.error?.message || `請求失敗 (HTTP ${res.status})`);
+          err.status = res.status;
+          throw err;
+        }
+        setMessages((prev) => [
+          ...prev,
+          {
+            role: 'assistant',
+            content: '已根據您的講義產生 5 題互動式隨堂測驗，請直接點選選項作答：',
+            quizQuestions: data.data.questions || [],
+            citations: data.data.citations || [],
+            model: data.data.model,
+            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          },
+        ]);
+        return;
       }
 
       // 自動建立或延續持久化對話 Session
@@ -198,618 +301,622 @@ export default function AiChatPanel() {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            title: trimmedQ.slice(0, 28) + (trimmedQ.length > 28 ? '...' : ''),
+            title: trimmedQ.slice(0, 26) + (trimmedQ.length > 26 ? '...' : ''),
             documentId: basePayload.documentId || null,
           }),
         });
         if (createRes.ok) {
-          const createJson = await createRes.json();
-          if (createJson.success && createJson.data?.id) {
-            sessionId = createJson.data.id;
+          const cj = await createRes.json();
+          if (cj.success && cj.data?.id) {
+            sessionId = cj.data.id;
             setActiveSessionId(sessionId);
-            setSessions((prev) => [createJson.data, ...prev]);
+            setSessions((prev) => [cj.data, ...prev]);
           }
         }
       }
 
-      let res;
-      if (sessionId) {
-        res = await apiFetch(`/api/chat/sessions/${sessionId}/messages`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ content: trimmedQ, ...basePayload }),
-        });
-      } else {
-        res = await apiFetch('/api/chat/ask', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ question: trimmedQ, ...basePayload }),
-        });
-      }
+      const endpoint = sessionId ? `/api/chat/sessions/${sessionId}/messages` : '/api/chat/ask';
+      const bodyPayload = sessionId
+        ? { content: trimmedQ, ...basePayload }
+        : { question: trimmedQ, ...basePayload };
 
+      const res = await apiFetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(bodyPayload),
+      });
       const data = await res.json();
+
       if (!res.ok || !data.success) {
-        throw new Error(data.error?.message || '提問失敗，請稍後重試');
+        const err = new Error(data.error?.message || `提問失敗 (HTTP ${res.status})`);
+        err.status = res.status;
+        throw err;
       }
 
-      const assistantMessage = {
-        role: 'assistant',
-        content: data.data.answer ?? data.data.message?.content ?? '',
-        citations: data.data.citations || [],
-        hasSufficientContext: data.data.hasSufficientContext,
-        model: data.data.model,
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      };
-
-      setMessages(prev => [...prev, assistantMessage]);
-      if (sessionId) loadSessions();
-    } catch (err) {
-      setError(err.message);
-      setMessages(prev => [
+      setMessages((prev) => [
         ...prev,
         {
           role: 'assistant',
-          content: `⚠️ 回應失敗：${err.message}`,
-          citations: [],
-          hasSufficientContext: false,
-          isError: true,
+          content: data.data.answer ?? data.data.message?.content ?? '',
+          citations: data.data.citations || [],
+          hasSufficientContext: data.data.hasSufficientContext,
+          model: data.data.model,
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        }
+        },
+      ]);
+      if (sessionId) loadSessions();
+    } catch (err) {
+      const msgText = err.message || '';
+      const isTransient = err.status === 503 || err.status === 429 || /503|429|rate|quota|overloaded|busy/i.test(msgText);
+      setMessages((prev) => [
+        ...prev,
+        {
+          role: 'assistant',
+          content: isTransient
+            ? `目前 AI 模型伺服器較忙碌或達到暫時性速率限制（${msgText}），您可以點擊下方按鈕直接重新發送。`
+            : `回應失敗：${msgText}`,
+          isError: true,
+          retryPrompt: trimmedQ,
+          retryMode: mode,
+          citations: [],
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        },
       ]);
     } finally {
       setLoading(false);
     }
   }
 
-  function handleKeyDown(e) {
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      handleSend();
-    }
+  function handleCopyMarkdown(text, idx) {
+    if (!text) return;
+    navigator.clipboard?.writeText(text).then(() => {
+      setCopiedIdx(idx);
+      setTimeout(() => setCopiedIdx(null), 1800);
+    }).catch(() => {});
   }
 
-  function formatLocation(loc) {
-    if (!loc) return '';
-    if (loc.type === 'pdf' && loc.pageNumber) return `第 ${loc.pageNumber} 頁`;
-    if (loc.type === 'xlsx' && loc.sheetName) {
-      return `${loc.sheetName} (第 ${loc.rowIndex || 1} 列)`;
-    }
-    if (loc.type === 'docx' && loc.paragraphIndex) return `第 ${loc.paragraphIndex} 段`;
-    if (loc.type === 'pptx' && loc.slideNumber) return `第 ${loc.slideNumber} 頁簡報`;
-    if (loc.type === 'csv' && loc.rowIndex) return `第 ${loc.rowIndex} 行`;
-    if (loc.lineStart) return `行 ${loc.lineStart}`;
-    return '本文';
+  function openCitationInDrawer(citation) {
+    if (!citation) return;
+    setPreviewState({
+      documentId: citation.documentId,
+      filename: citation.filename,
+      fileExtension: citation.fileExtension,
+      pageNumber: citation.pageNumber,
+      snippet: citation.snippet,
+      sourceLocation: citation.sourceLocation,
+    });
   }
 
-  function buildCitationPreviewUrl(citation) {
-    const baseUrl = getDocumentActionUrl(citation.documentId, 'preview');
-    const pageNum = citation.pageNumber ?? citation.sourceLocation?.pageNumber ?? citation.sourceLocation?.slideNumber;
-    if (!pageNum) return baseUrl;
-    const isPptx = citation.fileExtension === '.pptx' || citation.sourceLocation?.type === 'pptx';
-    return `${baseUrl}${isPptx ? `#slide-${pageNum}` : `#page=${pageNum}`}`;
+  function handleInlineCitationClick(msgCitations, citationNumber) {
+    if (!Array.isArray(msgCitations) || msgCitations.length === 0) return;
+    const found = msgCitations.find((c) => c.citationIndex === citationNumber) || msgCitations[citationNumber - 1];
+    if (found) openCitationInDrawer(found);
   }
 
   return (
-    <div style={{ display: 'flex', gap: '1rem', marginBottom: '1.5rem', alignItems: 'stretch' }}>
-      {/* 左側對話歷史側邊欄 */}
-      {showHistory && (
-        <div
-          className="card"
-          style={{
-            width: '220px',
-            flexShrink: 0,
-            height: '660px',
-            display: 'flex',
-            flexDirection: 'column',
-            padding: '0.85rem',
-          }}
-        >
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.65rem' }}>
-            <span style={{ fontSize: '0.85rem', fontWeight: 700, color: 'var(--primary)' }}>💬 對話紀錄</span>
-            <button
-              type="button"
-              className="primary"
-              onClick={handleNewChat}
-              style={{ fontSize: '0.72rem', padding: '0.2rem 0.5rem' }}
-            >
-              + 新對話
-            </button>
-          </div>
-          <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
-            {sessions.length === 0 ? (
-              <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', textAlign: 'center', marginTop: '1.5rem' }}>
-                尚無歷史對話，發問後將自動保存
+    <div className="workspace-shell">
+      {/* 左側邊欄：上半部講義庫 + 下半部歷史對話 */}
+      {leftSidebarOpen && (
+        <aside className="workspace-left">
+          {/* 上半部：已上傳講義庫 */}
+          <div style={{ flex: '1 1 55%', display: 'flex', flexDirection: 'column', minHeight: 0, borderBottom: '1px solid var(--border-color)' }}>
+            <div style={{
+              padding: '0.75rem 0.9rem',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              borderBottom: '1px solid var(--border-color)',
+            }}>
+              <span style={{ fontSize: '0.82rem', fontWeight: 700, color: 'var(--text-main)' }}>
+                📚 講義知識庫 ({documents.length})
+              </span>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".pdf,.docx,.xlsx,.pptx,.txt,.md,.csv,.png,.jpg,.jpeg,.webp"
+                onChange={handleQuickUpload}
+                style={{ display: 'none' }}
+              />
+              <button
+                type="button"
+                className="primary"
+                onClick={() => fileInputRef.current?.click()}
+                style={{ fontSize: '0.72rem', padding: '0.25rem 0.55rem' }}
+              >
+                + 上傳
+              </button>
+            </div>
+
+            {uploadStage && (
+              <div style={{
+                padding: '0.45rem 0.75rem',
+                fontSize: '0.72rem',
+                backgroundColor: uploadStage === 'error' ? 'var(--danger-bg)' : uploadStage === 'done' ? 'var(--success-bg)' : 'var(--primary-light)',
+                color: uploadStage === 'error' ? 'var(--danger)' : uploadStage === 'done' ? 'var(--success)' : 'var(--primary)',
+                borderBottom: '1px solid var(--border-color)',
+                fontWeight: 600,
+              }}>
+                {uploadStage === 'uploading' && '⏳ 上傳中... '}
+                {uploadStage === 'processing' && '🔍 文字擷取 / OCR 辨識中... '}
+                {uploadStage === 'done' && '✓ 完成：'}
+                {uploadMsg}
               </div>
-            ) : (
-              sessions.map((s) => {
-                const isActive = s.id === activeSessionId;
-                return (
-                  <div
-                    key={s.id}
-                    onClick={() => handleSelectSession(s.id)}
-                    style={{
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      gap: '0.3rem',
-                      padding: '0.45rem 0.55rem',
-                      borderRadius: '6px',
-                      cursor: 'pointer',
-                      fontSize: '0.78rem',
-                      backgroundColor: isActive ? '#eff6ff' : '#f8fafc',
-                      border: isActive ? '1px solid #93c5fd' : '1px solid transparent',
-                      color: isActive ? 'var(--primary)' : 'var(--text-main)',
-                      fontWeight: isActive ? 600 : 400,
-                    }}
-                  >
-                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {s.title}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={(e) => handleDeleteSession(s.id, e)}
-                      title="刪除對話"
+            )}
+
+            <div style={{ flex: 1, overflowY: 'auto', padding: '0.5rem' }}>
+              {documents.length === 0 ? (
+                <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)', textAlign: 'center', padding: '1.5rem 0.5rem' }}>
+                  尚無講義，點擊右上角「+ 上傳」開始建立知識庫
+                </div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem' }}>
+                  {documents.map((doc) => {
+                    const badge = getDocStatusBadge(doc);
+                    const isPreviewing = previewState?.documentId === doc.id;
+                    const isChecked = checkedDocIds.includes(doc.id);
+                    return (
+                      <div
+                        key={doc.id}
+                        onClick={() => setPreviewState({
+                          documentId: doc.id,
+                          filename: doc.original_filename,
+                          fileExtension: doc.file_extension,
+                        })}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '0.4rem',
+                          padding: '0.45rem 0.5rem',
+                          borderRadius: '8px',
+                          cursor: 'pointer',
+                          backgroundColor: isPreviewing ? 'var(--primary-light)' : 'transparent',
+                          border: isPreviewing ? '1px solid var(--primary-border)' : '1px solid transparent',
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={(e) => toggleDocCheck(doc.id, e)}
+                          onClick={(e) => e.stopPropagation()}
+                          title="勾選以限定 AI 檢索此講義"
+                          style={{ cursor: 'pointer', flexShrink: 0 }}
+                        />
+                        <span style={{ fontSize: '0.95rem', flexShrink: 0 }}>{getFileIcon(doc.file_extension)}</span>
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <div style={{
+                            fontSize: '0.78rem',
+                            fontWeight: 600,
+                            color: 'var(--text-main)',
+                            whiteSpace: 'nowrap',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                          }} title={doc.original_filename}>
+                            {doc.original_filename}
+                          </div>
+                          <span style={{
+                            display: 'inline-block',
+                            marginTop: '0.12rem',
+                            fontSize: '0.66rem',
+                            fontWeight: 600,
+                            padding: '0.05rem 0.35rem',
+                            borderRadius: '4px',
+                            backgroundColor: badge.bg,
+                            color: badge.color,
+                          }}>
+                            {badge.text}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={(e) => handleDeleteDoc(doc, e)}
+                          title="刪除講義"
+                          style={{
+                            background: 'none',
+                            border: 'none',
+                            color: 'var(--text-muted)',
+                            padding: '0.15rem 0.25rem',
+                            fontSize: '0.75rem',
+                            flexShrink: 0,
+                          }}
+                        >
+                          🗑️
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* 下半部：歷史對話紀錄 */}
+          <div style={{ flex: '1 1 45%', display: 'flex', flexDirection: 'column', minHeight: 0 }}>
+            <div style={{
+              padding: '0.7rem 0.9rem',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              borderBottom: '1px solid var(--border-color)',
+            }}>
+              <span style={{ fontSize: '0.82rem', fontWeight: 700, color: 'var(--text-main)' }}>
+                💬 歷史對話
+              </span>
+              <button
+                type="button"
+                className="secondary"
+                onClick={handleNewChat}
+                style={{ fontSize: '0.72rem', padding: '0.2rem 0.5rem' }}
+              >
+                + 新對話
+              </button>
+            </div>
+            <div style={{ flex: 1, overflowY: 'auto', padding: '0.5rem', display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
+              {sessions.length === 0 ? (
+                <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', textAlign: 'center', padding: '1.25rem 0.5rem' }}>
+                  發問後將自動保存對話紀錄
+                </div>
+              ) : (
+                sessions.map((s) => {
+                  const isActive = s.id === activeSessionId;
+                  return (
+                    <div
+                      key={s.id}
+                      onClick={() => handleSelectSession(s.id)}
                       style={{
-                        background: 'none',
-                        border: 'none',
-                        color: '#94a3b8',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: '0.35rem',
+                        padding: '0.42rem 0.55rem',
+                        borderRadius: '8px',
                         cursor: 'pointer',
-                        fontSize: '0.72rem',
-                        padding: '0 0.15rem',
+                        fontSize: '0.78rem',
+                        backgroundColor: isActive ? 'var(--primary-light)' : 'transparent',
+                        border: isActive ? '1px solid var(--primary-border)' : '1px solid transparent',
+                        color: isActive ? 'var(--primary)' : 'var(--text-main)',
+                        fontWeight: isActive ? 600 : 400,
                       }}
                     >
-                      ✕
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {s.title}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={(e) => handleDeleteSession(s.id, e)}
+                        title="刪除對話"
+                        style={{
+                          background: 'none',
+                          border: 'none',
+                          color: 'var(--text-muted)',
+                          padding: '0 0.2rem',
+                          fontSize: '0.72rem',
+                        }}
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </aside>
+      )}
+
+      {/* 中間主工作區 */}
+      <section className="workspace-center">
+        <div style={{ flex: 1, overflowY: 'auto', padding: '1.25rem 1.25rem 0.75rem' }}>
+          <div className="workspace-center-inner">
+            {messages.length === 0 ? (
+              <div style={{ textAlign: 'center', padding: '2.5rem 1rem 1.5rem' }}>
+                <div style={{
+                  width: '52px',
+                  height: '52px',
+                  margin: '0 auto 0.9rem',
+                  borderRadius: '14px',
+                  backgroundColor: 'var(--primary-light)',
+                  color: 'var(--primary)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  fontSize: '1.6rem',
+                }}>
+                  🎓
+                </div>
+                <h2 style={{ fontSize: '1.35rem', fontWeight: 700, color: 'var(--text-main)', marginBottom: '0.4rem' }}>
+                  準備好研讀講義了嗎？
+                </h2>
+                <p style={{ fontSize: '0.88rem', color: 'var(--text-muted)', maxWidth: '520px', margin: '0 auto 1.75rem' }}>
+                  點擊左側講義即可預覽原文，或在下方點選快捷指令直接向 AI 助教提問；所有回答皆附帶可跳轉的原文引用標籤。
+                </p>
+
+                <div className="quick-prompt-grid" style={{ textAlign: 'left', maxWidth: '640px', margin: '0 auto' }}>
+                  {QUICK_PROMPTS.map((item, idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => handleSend(item.prompt, item.mode)}
+                      style={{
+                        padding: '0.85rem 1rem',
+                        borderRadius: '12px',
+                        backgroundColor: 'var(--surface-color)',
+                        border: '1px solid var(--border-color)',
+                        boxShadow: 'var(--shadow-sm)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '0.65rem',
+                        textAlign: 'left',
+                        color: 'var(--text-main)',
+                      }}
+                    >
+                      <span style={{ fontSize: '1.25rem' }}>{item.icon}</span>
+                      <div>
+                        <div style={{ fontSize: '0.86rem', fontWeight: 600 }}>{item.label}</div>
+                        <div style={{ fontSize: '0.73rem', color: 'var(--text-muted)' }}>點擊立即執行</div>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+
+                {onOpenAiSettings && (
+                  <div style={{ marginTop: '1.5rem' }}>
+                    <button
+                      type="button"
+                      className="secondary"
+                      onClick={onOpenAiSettings}
+                      style={{ fontSize: '0.78rem', padding: '0.35rem 0.75rem' }}
+                    >
+                      ⚙️ 設定 AI 金鑰 / 切換 Gemini・Groq・OpenRouter
                     </button>
                   </div>
-                );
-              })
+                )}
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '1.15rem', paddingBottom: '1rem' }}>
+                {messages.map((msg, idx) => {
+                  const isUser = msg.role === 'user';
+                  return (
+                    <div
+                      key={idx}
+                      style={{
+                        display: 'flex',
+                        flexDirection: 'column',
+                        alignItems: isUser ? 'flex-end' : 'flex-start',
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.3rem' }}>
+                        <span style={{ fontSize: '0.74rem', fontWeight: 600, color: isUser ? 'var(--primary)' : 'var(--text-muted)' }}>
+                          {isUser ? '您' : `AI 助教${msg.model ? ` · ${msg.model}` : ''}`}
+                        </span>
+                        <span style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>{msg.timestamp}</span>
+                      </div>
+
+                      <div style={{
+                        position: 'relative',
+                        maxWidth: isUser ? '82%' : '100%',
+                        width: isUser ? 'auto' : '100%',
+                        padding: isUser ? '0.65rem 1rem' : '0.9rem 1.15rem',
+                        borderRadius: '12px',
+                        backgroundColor: msg.isError
+                          ? 'var(--warning-bg)'
+                          : isUser
+                            ? 'var(--primary)'
+                            : 'var(--surface-color)',
+                        color: isUser ? '#ffffff' : 'var(--text-main)',
+                        border: msg.isError
+                          ? '1px solid var(--warning)'
+                          : isUser
+                            ? 'none'
+                            : '1px solid var(--border-color)',
+                        boxShadow: isUser ? 'none' : 'var(--shadow-sm)',
+                      }}>
+                        {!isUser && !msg.isError && (
+                          <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '0.25rem' }}>
+                            <button
+                              type="button"
+                              onClick={() => handleCopyMarkdown(msg.content, idx)}
+                              style={{
+                                fontSize: '0.7rem',
+                                padding: '0.18rem 0.5rem',
+                                borderRadius: '6px',
+                                backgroundColor: 'var(--surface-muted)',
+                                border: '1px solid var(--border-color)',
+                                color: copiedIdx === idx ? 'var(--success)' : 'var(--text-muted)',
+                              }}
+                            >
+                              {copiedIdx === idx ? '已複製 ✓' : '📋 複製 Markdown'}
+                            </button>
+                          </div>
+                        )}
+
+                        {isUser ? (
+                          <div style={{ whiteSpace: 'pre-wrap', fontSize: '0.9rem' }}>{msg.content}</div>
+                        ) : (
+                          <MarkdownRenderer
+                            content={msg.content}
+                            onCitationClick={(num) => handleInlineCitationClick(msg.citations, num)}
+                          />
+                        )}
+
+                        {msg.quizQuestions && (
+                          <InteractiveQuizCard questions={msg.quizQuestions} />
+                        )}
+
+                        {msg.isError && msg.retryPrompt && (
+                          <div style={{ marginTop: '0.6rem' }}>
+                            <button
+                              type="button"
+                              className="primary"
+                              onClick={() => handleSend(msg.retryPrompt, msg.retryMode || 'ask')}
+                              disabled={loading}
+                              style={{ fontSize: '0.78rem', padding: '0.35rem 0.75rem' }}
+                            >
+                              🔄 重新發送上一則提問
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* 引用膠囊標籤列 */}
+                      {!isUser && Array.isArray(msg.citations) && msg.citations.length > 0 && (
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem', marginTop: '0.5rem' }}>
+                          {msg.citations.map((c, cIdx) => {
+                            const pageNum = c.pageNumber ?? c.sourceLocation?.pageNumber ?? c.sourceLocation?.slideNumber;
+                            return (
+                              <button
+                                key={cIdx}
+                                type="button"
+                                onClick={() => openCitationInDrawer(c)}
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '0.35rem',
+                                  padding: '0.25rem 0.65rem',
+                                  borderRadius: '9999px',
+                                  fontSize: '0.74rem',
+                                  backgroundColor: 'var(--surface-color)',
+                                  border: '1px solid var(--primary-border)',
+                                  color: 'var(--text-main)',
+                                }}
+                                title="點擊於右側面板對照講義原文"
+                              >
+                                <span style={{ fontWeight: 700, color: 'var(--primary)' }}>[{c.citationIndex}]</span>
+                                <span style={{ maxWidth: '180px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                  {c.filename}
+                                </span>
+                                {pageNum && (
+                                  <span style={{ color: 'var(--primary)', fontWeight: 600 }}>p.{pageNum}</span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+
+                {loading && (
+                  <div style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '0.5rem',
+                    fontSize: '0.85rem',
+                    color: 'var(--text-muted)',
+                    padding: '0.5rem 0',
+                  }}>
+                    <span>⏳</span>
+                    <span>正在檢索講義並生成附帶來源的回答...</span>
+                  </div>
+                )}
+                <div ref={chatBottomRef} />
+              </div>
             )}
           </div>
         </div>
-      )}
 
-      <div className="card" style={{ flex: 1, display: 'flex', flexDirection: 'column', height: '660px', minWidth: 0 }}>
-      {/* 標題與操作欄 */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--border-color)', paddingBottom: '0.75rem', marginBottom: '0.75rem' }}>
-        <div>
-          <h3 style={{ fontSize: '1.1rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-            <span>🤖</span> AI 智慧講義問答 (RAG)
-          </h3>
-          <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-            基於已上傳講義之向量全文檢索，回答皆標註檔案來源與精確頁碼 / 段落
-          </p>
-        </div>
-        <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-          <button
-            type="button"
-            className="secondary"
-            style={{ fontSize: '0.75rem', padding: '0.25rem 0.6rem' }}
-            onClick={() => setShowHistory(!showHistory)}
-          >
-            {showHistory ? '隱藏紀錄' : '對話紀錄'}
-          </button>
-          <button
-            type="button"
-            className="secondary"
-            style={{ fontSize: '0.75rem', padding: '0.25rem 0.6rem', display: 'flex', alignItems: 'center', gap: '0.35rem' }}
-            onClick={() => setShowSettings(!showSettings)}
-          >
-            <span>⚙️</span> AI 設定
-            <span style={{
-              fontSize: '0.65rem',
-              padding: '0.1rem 0.35rem',
-              borderRadius: '4px',
-              backgroundColor: apiKey.trim() ? '#dcfce7' : '#f1f5f9',
-              color: apiKey.trim() ? '#15803d' : '#64748b',
-              fontWeight: 600,
-            }}>
-              {apiKey.trim() ? '自訂金鑰' : '預設環境'}
-            </span>
-          </button>
-          <button
-            type="button"
-            className="secondary"
-            style={{ fontSize: '0.75rem', padding: '0.25rem 0.6rem' }}
-            onClick={handleNewChat}
-          >
-            新對話
-          </button>
-        </div>
-      </div>
-
-      {/* 問答範圍選擇列 (全部 / 課程 / 單一講義) */}
-      <div style={{
-        display: 'flex',
-        flexWrap: 'wrap',
-        gap: '0.5rem',
-        alignItems: 'center',
-        backgroundColor: '#f8fafc',
-        border: '1px solid var(--border-color)',
-        borderRadius: 'var(--radius)',
-        padding: '0.45rem 0.75rem',
-        marginBottom: '0.75rem',
-        fontSize: '0.8rem',
-      }}>
-        <span style={{ fontWeight: 600, color: 'var(--text-muted)' }}>🎯 問答範圍：</span>
-        <select
-          value={scopeType}
-          onChange={(e) => setScopeType(e.target.value)}
-          style={{
-            padding: '0.25rem 0.5rem',
-            borderRadius: '6px',
-            border: '1px solid var(--border-color)',
-            fontSize: '0.8rem',
-            backgroundColor: '#ffffff',
-          }}
-        >
-          <option value="all">全部已上傳講義</option>
-          <option value="course">指定課程資料夾</option>
-          <option value="document">指定單一講義</option>
-        </select>
-
-        {scopeType === 'course' && (
-          <select
-            value={selectedCourseId}
-            onChange={(e) => setSelectedCourseId(e.target.value)}
-            style={{
-              flex: '1 1 200px',
-              padding: '0.25rem 0.5rem',
-              borderRadius: '6px',
-              border: '1px solid var(--border-color)',
-              fontSize: '0.8rem',
-              backgroundColor: '#ffffff',
-            }}
-          >
-            <option value="">-- 請選擇課程 --</option>
-            {courses.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}{c.code ? ` (${c.code})` : ''}
-              </option>
-            ))}
-          </select>
-        )}
-
-        {scopeType === 'document' && (
-          <select
-            value={selectedDocumentId}
-            onChange={(e) => setSelectedDocumentId(e.target.value)}
-            style={{
-              flex: '1 1 220px',
-              padding: '0.25rem 0.5rem',
-              borderRadius: '6px',
-              border: '1px solid var(--border-color)',
-              fontSize: '0.8rem',
-              backgroundColor: '#ffffff',
-            }}
-          >
-            <option value="">-- 請選擇講義檔案 --</option>
-            {documents.map((d) => (
-              <option key={d.id} value={d.id}>
-                {d.original_filename}
-              </option>
-            ))}
-          </select>
-        )}
-      </div>
-
-      {/* 可折疊 AI 設定面板 */}
-      {showSettings && (
+        {/* 底部輸入與檢索範圍膠囊區 */}
         <div style={{
-          backgroundColor: '#f8fafc',
-          border: '1px solid var(--border-color)',
-          borderRadius: 'var(--radius)',
-          padding: '0.85rem 1rem',
-          marginBottom: '0.75rem',
-          fontSize: '0.85rem',
-          animation: 'fadeIn 0.2s ease',
+          borderTop: '1px solid var(--border-color)',
+          backgroundColor: 'var(--surface-color)',
+          padding: '0.75rem 1.25rem',
         }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
-            <span style={{ fontWeight: 600, color: 'var(--primary)', display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
-              <span>🔑</span> 自訂 AI API Key (瀏覽器 Session 記憶體暫存，不寫入資料庫)
-            </span>
-            <button
-              type="button"
-              className="secondary"
-              style={{ fontSize: '0.7rem', padding: '0.15rem 0.5rem' }}
-              onClick={handleClearSettings}
-            >
-              清除重設
-            </button>
-          </div>
-
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '0.65rem' }}>
-            <div>
-              <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)', marginBottom: '0.2rem' }}>
-                API Key (金鑰)
-              </label>
-              <input
-                type="password"
-                value={apiKey}
-                onChange={(e) => updateSetting('apiKey', e.target.value)}
-                placeholder="sk-proj-... (未填則回退環境變數)"
-                style={{ width: '100%', padding: '0.4rem 0.6rem', fontSize: '0.8rem', borderRadius: '4px', border: '1px solid var(--border-color)', outline: 'none' }}
-              />
-            </div>
-            <div>
-              <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)', marginBottom: '0.2rem' }}>
-                API Base URL (端點)
-              </label>
-              <input
-                type="text"
-                value={apiBaseUrl}
-                onChange={(e) => updateSetting('apiBaseUrl', e.target.value)}
-                placeholder="https://api.openai.com/v1"
-                style={{ width: '100%', padding: '0.4rem 0.6rem', fontSize: '0.8rem', borderRadius: '4px', border: '1px solid var(--border-color)', outline: 'none' }}
-              />
-            </div>
-            <div>
-              <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)', marginBottom: '0.2rem' }}>
-                Model (模型名稱)
-              </label>
-              <input
-                type="text"
-                value={modelName}
-                onChange={(e) => updateSetting('modelName', e.target.value)}
-                placeholder="gpt-4o-mini"
-                style={{ width: '100%', padding: '0.4rem 0.6rem', fontSize: '0.8rem', borderRadius: '4px', border: '1px solid var(--border-color)', outline: 'none' }}
-              />
-            </div>
-          </div>
-
-          <div style={{ display: 'flex', gap: '0.4rem', marginTop: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
-            <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>常用服務範本：</span>
-            <button
-              type="button"
-              onClick={() => applyPreset('gemini')}
-              style={{
-                fontSize: '0.7rem',
-                padding: '0.15rem 0.5rem',
-                backgroundColor: apiBaseUrl.includes('generativelanguage.googleapis.com') ? '#dcfce7' : '#ffffff',
-                color: apiBaseUrl.includes('generativelanguage.googleapis.com') ? '#15803d' : 'var(--text-main)',
-                border: '1px solid #cbd5e1',
-                borderRadius: '4px',
-                cursor: 'pointer',
-                fontWeight: 600,
-              }}
-            >
-              🟢 Google Gemini (1.5 Flash)
-            </button>
-            <button
-              type="button"
-              onClick={() => applyPreset('openai')}
-              style={{
-                fontSize: '0.7rem',
-                padding: '0.15rem 0.5rem',
-                backgroundColor: (apiBaseUrl === 'https://api.openai.com/v1' || !apiBaseUrl) ? '#e0f2fe' : '#ffffff',
-                color: (apiBaseUrl === 'https://api.openai.com/v1' || !apiBaseUrl) ? '#0369a1' : 'var(--text-main)',
-                border: '1px solid #cbd5e1',
-                borderRadius: '4px',
-                cursor: 'pointer',
-                fontWeight: 600,
-              }}
-            >
-              🔵 OpenAI (gpt-4o-mini)
-            </button>
-            <button
-              type="button"
-              onClick={() => applyPreset('deepseek')}
-              style={{
-                fontSize: '0.7rem',
-                padding: '0.15rem 0.5rem',
-                backgroundColor: apiBaseUrl.includes('deepseek.com') ? '#f3e8ff' : '#ffffff',
-                color: apiBaseUrl.includes('deepseek.com') ? '#7e22ce' : 'var(--text-main)',
-                border: '1px solid #cbd5e1',
-                borderRadius: '4px',
-                cursor: 'pointer',
-                fontWeight: 600,
-              }}
-            >
-              🟣 DeepSeek (deepseek-chat)
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* 訊息展示區域 */}
-      <div style={{ flex: 1, overflowY: 'auto', paddingRight: '0.5rem', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-        {messages.map((msg, index) => {
-          const isUser = msg.role === 'user';
-          return (
-            <div
-              key={index}
-              style={{
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: isUser ? 'flex-end' : 'flex-start',
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'baseline', gap: '0.5rem', marginBottom: '0.25rem' }}>
-                <span style={{ fontSize: '0.75rem', fontWeight: 600, color: isUser ? 'var(--primary)' : 'var(--text-muted)' }}>
-                  {isUser ? '您' : `AI 助理 ${msg.model ? `(${msg.model})` : ''}`}
-                </span>
-                <span style={{ fontSize: '0.7rem', color: '#94a3b8' }}>{msg.timestamp}</span>
-              </div>
-
-              {/* 對話氣泡 */}
-              <div
+          <div className="workspace-center-inner">
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem', alignItems: 'center', marginBottom: '0.5rem' }}>
+              <span style={{ fontSize: '0.74rem', color: 'var(--text-muted)', fontWeight: 600 }}>檢索範圍：</span>
+              <button
+                type="button"
+                onClick={() => setScopeMode('all')}
                 style={{
-                  maxWidth: '92%',
-                  padding: '0.75rem 1.15rem',
-                  borderRadius: '12px',
-                  backgroundColor: isUser ? 'var(--primary)' : 'var(--primary-light)',
-                  color: isUser ? '#ffffff' : 'var(--text-main)',
-                  border: isUser ? 'none' : '1px solid #bfdbfe',
-                  lineHeight: '1.6',
-                  fontSize: '0.9rem',
+                  padding: '0.2rem 0.65rem',
+                  borderRadius: '9999px',
+                  fontSize: '0.74rem',
+                  fontWeight: 600,
+                  backgroundColor: scopeMode === 'all' ? 'var(--primary-light)' : 'var(--surface-muted)',
+                  color: scopeMode === 'all' ? 'var(--primary)' : 'var(--text-muted)',
+                  border: scopeMode === 'all' ? '1px solid var(--primary-border)' : '1px solid var(--border-color)',
                 }}
               >
-                {isUser ? (
-                  <div style={{ whiteSpace: 'pre-wrap' }}>{msg.content}</div>
-                ) : (
-                  <MarkdownRenderer content={msg.content} />
-                )}
-              </div>
-
-              {/* 參考資料不足警告提示 */}
-              {!isUser && msg.hasSufficientContext === false && !msg.isError && (
-                <div style={{
-                  marginTop: '0.4rem',
-                  backgroundColor: '#fffbeb',
-                  border: '1px solid #fde68a',
-                  color: '#92400e',
-                  borderRadius: '6px',
-                  padding: '0.4rem 0.75rem',
-                  fontSize: '0.75rem',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '0.4rem'
-                }}>
-                  <span>⚠️</span> 講義中無完全匹配內容，此回答已如實提醒，未憑空臆造
-                </div>
-              )}
-
-              {/* 來源引用標籤與展開清單 */}
-              {!isUser && msg.citations && msg.citations.length > 0 && (
-                <div style={{ marginTop: '0.5rem', width: '100%', maxWidth: '85%' }}>
-                  <div style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)', marginBottom: '0.35rem' }}>
-                    📎 參考來源 ({msg.citations.length} 處)：
-                  </div>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
-                    {msg.citations.map((c, cIdx) => {
-                      const isExpanded = expandedCitation === `${index}-${cIdx}`;
-                      const pageNum = c.pageNumber ?? c.sourceLocation?.pageNumber ?? c.sourceLocation?.slideNumber;
-                      return (
-                        <div key={cIdx} style={{ width: '100%' }}>
-                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem', alignItems: 'center' }}>
-                            <button
-                              type="button"
-                              onClick={() => setExpandedCitation(isExpanded ? null : `${index}-${cIdx}`)}
-                              style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: '0.35rem',
-                                padding: '0.25rem 0.55rem',
-                                fontSize: '0.75rem',
-                                backgroundColor: isExpanded ? '#eff6ff' : '#ffffff',
-                                border: isExpanded ? '1px solid #93c5fd' : '1px solid #cbd5e1',
-                                borderRadius: '6px',
-                                cursor: 'pointer',
-                                color: 'var(--text-main)',
-                                textAlign: 'left'
-                              }}
-                            >
-                              <span style={{ fontWeight: 700, color: 'var(--primary)' }}>[來源 {c.citationIndex}]</span>
-                              <span style={{ fontWeight: 600 }}>{c.filename}</span>
-                              {c.sourceLocation && (
-                                <span style={{ color: '#0284c7', backgroundColor: '#e0f2fe', padding: '0.1rem 0.35rem', borderRadius: '4px', fontSize: '0.7rem' }}>
-                                  {formatLocation(c.sourceLocation)}
-                                </span>
-                              )}
-                              <span style={{ fontSize: '0.65rem', color: '#94a3b8' }}>{isExpanded ? '▲ 收合' : '▼ 查看原文'}</span>
-                            </button>
-
-                            <a
-                              href={buildCitationPreviewUrl(c)}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: '0.25rem',
-                                padding: '0.25rem 0.55rem',
-                                fontSize: '0.72rem',
-                                backgroundColor: '#f0fdf4',
-                                color: '#15803d',
-                                border: '1px solid #bbf7d0',
-                                borderRadius: '6px',
-                                fontWeight: 600,
-                                textDecoration: 'none',
-                              }}
-                              title={pageNum ? `開啟預覽並跳轉至第 ${pageNum} 頁` : '開啟原文預覽'}
-                            >
-                              📖 {pageNum ? `跳轉第 ${pageNum} 頁` : '開啟原文預覽'}
-                            </a>
-                          </div>
-
-                          {isExpanded && (
-                            <div style={{
-                              marginTop: '0.25rem',
-                              padding: '0.55rem 0.75rem',
-                              backgroundColor: '#f8fafc',
-                              border: '1px solid #e2e8f0',
-                              borderRadius: '6px',
-                              fontSize: '0.76rem',
-                              color: '#334155',
-                              lineHeight: '1.45',
-                            }}>
-                              <div style={{ fontWeight: 600, marginBottom: '0.2rem', color: '#64748b' }}>
-                                原文片段驗證：
-                              </div>
-                              {c.snippet}...
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
+                🌐 搜尋全部講義
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (checkedDocIds.length > 0) setScopeMode('selected');
+                }}
+                disabled={checkedDocIds.length === 0}
+                style={{
+                  padding: '0.2rem 0.65rem',
+                  borderRadius: '9999px',
+                  fontSize: '0.74rem',
+                  fontWeight: 600,
+                  backgroundColor: scopeMode === 'selected' ? 'var(--primary-light)' : 'var(--surface-muted)',
+                  color: scopeMode === 'selected' ? 'var(--primary)' : 'var(--text-muted)',
+                  border: scopeMode === 'selected' ? '1px solid var(--primary-border)' : '1px solid var(--border-color)',
+                }}
+                title={checkedDocIds.length === 0 ? '請先於左側講義庫勾選至少一份講義' : '僅針對勾選的講義提問'}
+              >
+                📌 僅針對勾選講義 ({checkedDocIds.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSend('請根據講義內容出 5 題隨堂選擇題測驗我。', 'quiz')}
+                disabled={loading}
+                style={{
+                  marginLeft: 'auto',
+                  padding: '0.2rem 0.65rem',
+                  borderRadius: '9999px',
+                  fontSize: '0.74rem',
+                  fontWeight: 600,
+                  backgroundColor: 'var(--surface-muted)',
+                  color: 'var(--primary)',
+                  border: '1px solid var(--primary-border)',
+                }}
+              >
+                🎯 出 5 題隨堂測驗
+              </button>
             </div>
-          );
-        })}
 
-        {loading && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: 'var(--text-muted)', fontSize: '0.85rem' }}>
-            <span style={{ animation: 'spin 1s linear infinite' }}>⏳</span>
-            <span>正在檢索講義知識庫並由 AI 組織回答...</span>
+            <div style={{ display: 'flex', gap: '0.5rem' }}>
+              <input
+                type="text"
+                value={question}
+                onChange={(e) => setQuestion(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    handleSend();
+                  }
+                }}
+                placeholder="輸入您的問題（Enter 發送，點擊引用標籤可對照講義原文）..."
+                disabled={loading}
+                style={{
+                  flex: 1,
+                  padding: '0.65rem 0.9rem',
+                  borderRadius: '10px',
+                  fontSize: '0.88rem',
+                  outline: 'none',
+                }}
+              />
+              <button
+                type="button"
+                className="primary"
+                onClick={() => handleSend()}
+                disabled={loading || !question.trim()}
+                style={{ padding: '0 1.25rem', whiteSpace: 'nowrap' }}
+              >
+                {loading ? '生成中...' : '發送'}
+              </button>
+            </div>
           </div>
-        )}
-        <div ref={chatBottomRef} />
-      </div>
+        </div>
+      </section>
 
-      {/* 快捷問題推薦 */}
-      <div style={{ display: 'flex', gap: '0.4rem', marginTop: '0.75rem', marginBottom: '0.5rem', overflowX: 'auto', paddingBottom: '0.25rem' }}>
-        {['這份講義的重點概念是什麼？', '請幫我列出考試可能出現的核心名詞定義', '什麼是資料庫正規化？'].map((prompt, pIdx) => (
-          <button
-            key={pIdx}
-            className="secondary"
-            style={{ fontSize: '0.7rem', padding: '0.2rem 0.5rem', whiteSpace: 'nowrap' }}
-            onClick={() => handleSend(prompt)}
-            disabled={loading}
-          >
-            💡 {prompt}
-          </button>
-        ))}
-      </div>
-
-      {/* 輸入區 */}
-      <div style={{ display: 'flex', gap: '0.5rem', borderTop: '1px solid var(--border-color)', paddingTop: '0.75rem' }}>
-        <input
-          type="text"
-          value={question}
-          onChange={(e) => setQuestion(e.target.value)}
-          onKeyDown={handleKeyDown}
-          placeholder="請輸入欲查詢或提問的內容 (按 Enter 發送)..."
-          disabled={loading}
-          style={{
-            flex: 1,
-            padding: '0.65rem 0.85rem',
-            borderRadius: 'var(--radius)',
-            border: '1px solid var(--border-color)',
-            fontSize: '0.875rem',
-            outline: 'none',
-          }}
-        />
-        <button
-          className="primary"
-          onClick={() => handleSend()}
-          disabled={loading || !question.trim()}
-          style={{ padding: '0 1.25rem', whiteSpace: 'nowrap' }}
-        >
-          {loading ? '思考中...' : '發送提問'}
-        </button>
-      </div>
-      </div>
+      {/* 右側抽屜面板：按需展開預覽講義 / 對照引用原文 */}
+      <RightPreviewDrawer
+        previewState={previewState}
+        onClose={() => setPreviewState(null)}
+      />
     </div>
   );
 }

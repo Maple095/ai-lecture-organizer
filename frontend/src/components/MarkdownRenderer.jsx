@@ -34,7 +34,7 @@ function formatMathSymbol(expr) {
 /**
  * 行內 Markdown 渲染器 (支援粗體、行內代碼、來源標籤、行內 LaTeX 公式)
  */
-function renderInlineContent(text) {
+function renderInlineContent(text, onCitationClick) {
   if (!text) return null;
 
   // 1. 先處理行內 LaTeX: \( ... \) 或 $ ... $
@@ -72,13 +72,13 @@ function renderInlineContent(text) {
           style={{
             fontStyle: 'italic',
             fontFamily: 'serif',
-            backgroundColor: '#f1f5f9',
+            backgroundColor: 'var(--code-bg)',
             padding: '0.1rem 0.35rem',
             borderRadius: '4px',
-            color: '#0f172a',
+            color: 'var(--text-main)',
             fontSize: '0.95em',
             margin: '0 0.15rem',
-            border: '1px solid #e2e8f0',
+            border: '1px solid var(--border-color)',
           }}
         >
           {part.value}
@@ -86,9 +86,9 @@ function renderInlineContent(text) {
       );
     }
 
-    // 處理文字內的粗體、代碼與來源標記
+    // 處理文字內的粗體、代碼與來源標記 ([來源 x] 或 [x])
     const subParts = [];
-    const inlineRegex = /(\*\*.*?\*\*|`.*?`|\[來源\s*\d+\])/g;
+    const inlineRegex = /(\*\*.*?\*\*|`.*?`|\[來源\s*\d+\]|\[\d+\])/g;
     let sLastIndex = 0;
     let sMatch;
 
@@ -108,37 +108,42 @@ function renderInlineContent(text) {
           <code
             key={`${pIdx}-${sMatch.index}`}
             style={{
-              backgroundColor: '#f1f5f9',
+              backgroundColor: 'var(--code-bg)',
               padding: '0.1rem 0.35rem',
               borderRadius: '4px',
               fontSize: '0.85em',
-              color: '#d97706',
+              color: 'var(--warning)',
               fontFamily: 'monospace',
             }}
           >
             {token.slice(1, -1)}
           </code>
         );
-      } else if (token.startsWith('[來源') && token.endsWith(']')) {
+      } else if (/^\[(來源\s*)?\d+\]$/.test(token)) {
+        const num = parseInt(token.replace(/\D/g, ''), 10);
         subParts.push(
-          <span
+          <button
             key={`${pIdx}-${sMatch.index}`}
+            type="button"
+            onClick={() => onCitationClick && onCitationClick(num)}
+            title={onCitationClick ? `點擊查看來源 ${num} 原文` : undefined}
             style={{
               display: 'inline-flex',
               alignItems: 'center',
               fontWeight: 700,
-              fontSize: '0.75rem',
+              fontSize: '0.72rem',
               color: 'var(--primary)',
-              backgroundColor: '#eff6ff',
-              border: '1px solid #bfdbfe',
-              borderRadius: '4px',
-              padding: '0.05rem 0.35rem',
-              margin: '0 0.2rem',
+              backgroundColor: 'var(--primary-light)',
+              border: '1px solid var(--primary-border)',
+              borderRadius: '9999px',
+              padding: '0.05rem 0.45rem',
+              margin: '0 0.18rem',
               verticalAlign: 'baseline',
+              cursor: onCitationClick ? 'pointer' : 'default',
             }}
           >
             {token}
-          </span>
+          </button>
         );
       }
       sLastIndex = sMatch.index + token.length;
@@ -155,7 +160,7 @@ function renderInlineContent(text) {
 /**
  * 完整 Markdown 與 Math 渲染元件
  */
-export default function MarkdownRenderer({ content }) {
+export default function MarkdownRenderer({ content, onCitationClick }) {
   if (!content) return null;
 
   // 1. 分解區塊層級元素 (Display Math, Tables, Code Blocks, Quotes, Headings, Lists, Paragraphs)
@@ -324,14 +329,14 @@ export default function MarkdownRenderer({ content }) {
                 style={{
                   margin: '0.75rem 0',
                   padding: '0.6rem 1rem',
-                  backgroundColor: '#f8fafc',
-                  border: '1px solid #e2e8f0',
+                  backgroundColor: 'var(--surface-muted)',
+                  border: '1px solid var(--border-color)',
                   borderRadius: '6px',
                   textAlign: 'center',
                   fontFamily: 'serif',
                   fontStyle: 'italic',
                   fontSize: '1.05rem',
-                  color: '#0f172a',
+                  color: 'var(--text-main)',
                   overflowX: 'auto',
                 }}
               >
@@ -346,16 +351,16 @@ export default function MarkdownRenderer({ content }) {
                 style={{
                   overflowX: 'auto',
                   margin: '0.75rem 0',
-                  borderRadius: '6px',
-                  border: '1px solid #cbd5e1',
+                  borderRadius: '8px',
+                  border: '1px solid var(--border-color)',
                 }}
               >
                 <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.825rem', textAlign: 'left' }}>
                   <thead>
-                    <tr style={{ backgroundColor: '#f1f5f9', borderBottom: '2px solid #cbd5e1' }}>
+                    <tr style={{ backgroundColor: 'var(--surface-muted)', borderBottom: '2px solid var(--border-color)' }}>
                       {el.headers.map((h, hIdx) => (
-                        <th key={hIdx} style={{ padding: '0.5rem 0.75rem', fontWeight: 600, color: '#334155' }}>
-                          {renderInlineContent(h)}
+                        <th key={hIdx} style={{ padding: '0.5rem 0.75rem', fontWeight: 600, color: 'var(--text-main)' }}>
+                          {renderInlineContent(h, onCitationClick)}
                         </th>
                       ))}
                     </tr>
@@ -365,13 +370,13 @@ export default function MarkdownRenderer({ content }) {
                       <tr
                         key={rIdx}
                         style={{
-                          backgroundColor: rIdx % 2 === 1 ? '#f8fafc' : '#ffffff',
-                          borderBottom: '1px solid #e2e8f0',
+                          backgroundColor: rIdx % 2 === 1 ? 'var(--surface-muted)' : 'var(--surface-color)',
+                          borderBottom: '1px solid var(--border-color)',
                         }}
                       >
                         {row.map((cell, cIdx) => (
-                          <td key={cIdx} style={{ padding: '0.45rem 0.75rem', color: '#1e293b' }}>
-                            {renderInlineContent(cell)}
+                          <td key={cIdx} style={{ padding: '0.45rem 0.75rem', color: 'var(--text-main)' }}>
+                            {renderInlineContent(cell, onCitationClick)}
                           </td>
                         ))}
                       </tr>
@@ -394,7 +399,7 @@ export default function MarkdownRenderer({ content }) {
                   color: 'var(--primary)',
                 }}
               >
-                {renderInlineContent(el.text)}
+                {renderInlineContent(el.text, onCitationClick)}
               </div>
             );
           }
@@ -405,15 +410,15 @@ export default function MarkdownRenderer({ content }) {
                 key={index}
                 style={{
                   borderLeft: '4px solid var(--primary)',
-                  backgroundColor: '#f8fafc',
-                  padding: '0.4rem 0.75rem',
+                  backgroundColor: 'var(--surface-muted)',
+                  padding: '0.45rem 0.85rem',
                   margin: '0.5rem 0',
-                  borderRadius: '0 4px 4px 0',
-                  color: '#475569',
+                  borderRadius: '0 6px 6px 0',
+                  color: 'var(--text-muted)',
                   fontStyle: 'normal',
                 }}
               >
-                {renderInlineContent(el.content)}
+                {renderInlineContent(el.content, onCitationClick)}
               </blockquote>
             );
 
@@ -443,7 +448,7 @@ export default function MarkdownRenderer({ content }) {
                   const itemClean = item.replace(/^(\s*[-*]|\s*\d+\.)\s+/, '');
                   return (
                     <li key={itemIdx} style={{ marginBottom: '0.2rem' }}>
-                      {renderInlineContent(itemClean)}
+                      {renderInlineContent(itemClean, onCitationClick)}
                     </li>
                   );
                 })}
@@ -454,7 +459,7 @@ export default function MarkdownRenderer({ content }) {
           default:
             return (
               <p key={index} style={{ marginBottom: '0.5rem', whiteSpace: 'pre-wrap' }}>
-                {renderInlineContent(el.text)}
+                {renderInlineContent(el.text, onCitationClick)}
               </p>
             );
         }
