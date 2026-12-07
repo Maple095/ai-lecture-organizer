@@ -1,5 +1,11 @@
 import { Router } from 'express';
-import { registerUser, loginUser, getUserById } from '../services/authService.js';
+import {
+  registerUser,
+  loginUser,
+  getUserById,
+  requestPasswordReset,
+  resetPassword,
+} from '../services/authService.js';
 import { requireAuth } from '../middlewares/auth.js';
 import { successResponse, errorResponse } from '../utils/response.js';
 import { signJwt } from '../utils/jwt.js';
@@ -94,6 +100,45 @@ router.get('/me', requireAuth, async (req, res, next) => {
     }
     return successResponse(res, user, 200);
   } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * @route POST /api/auth/forgot-password
+ * @desc 申請忘記密碼重設驗證碼 (15 分鐘有效)
+ */
+router.post('/forgot-password', async (req, res, next) => {
+  try {
+    const { email } = req.body;
+    const result = await requestPasswordReset({ email });
+    return successResponse(
+      res,
+      result,
+      200,
+      '若該 Email 已註冊，系統已產生密碼重設驗證碼（15 分鐘內有效）'
+    );
+  } catch (err) {
+    if (err.status) {
+      return errorResponse(res, err.code, err.message, err.status);
+    }
+    next(err);
+  }
+});
+
+/**
+ * @route POST /api/auth/reset-password
+ * @desc 驗證重設驗證碼並更新密碼
+ */
+router.post('/reset-password', async (req, res, next) => {
+  try {
+    const { email, token, newPassword } = req.body;
+    const result = await resetPassword({ email, token, newPassword });
+    return successResponse(res, result, 200, '密碼已成功重設，請使用新密碼登入');
+  } catch (err) {
+    if (err.status) {
+      return errorResponse(res, err.code, err.message, err.status);
+    }
     next(err);
   }
 });

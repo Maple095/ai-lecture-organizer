@@ -21,6 +21,47 @@ export const ALLOWED_EXTENSIONS = {
 export const MAX_FILE_SIZE_BYTES = 20 * 1024 * 1024; // 20 MB
 
 /**
+ * 標準化文件標籤陣列 (支援字串、逗號分隔字串、JSON 陣列或字串陣列)
+ * @param {string|string[]|null|undefined} rawTags
+ * @returns {string[]}
+ */
+export function normalizeTags(rawTags) {
+  if (!rawTags) return [];
+
+  let items = [];
+  if (Array.isArray(rawTags)) {
+    items = rawTags;
+  } else if (typeof rawTags === 'string') {
+    const trimmed = rawTags.trim();
+    if (!trimmed) return [];
+    if (trimmed.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        items = Array.isArray(parsed) ? parsed : [trimmed];
+      } catch {
+        items = trimmed.split(/[,，]+/);
+      }
+    } else {
+      items = trimmed.split(/[,，]+/);
+    }
+  } else {
+    return [];
+  }
+
+  const seen = new Set();
+  const result = [];
+  for (const item of items) {
+    if (typeof item !== 'string') continue;
+    const tag = item.trim().slice(0, 50);
+    if (!tag || seen.has(tag)) continue;
+    seen.add(tag);
+    result.push(tag);
+    if (result.length >= 20) break;
+  }
+  return result;
+}
+
+/**
  * 修復 Multer 在解析 multipart/form-data 時因預設 latin1 編碼導致的中文檔名亂碼問題
  * (例如 '3.2 è¬›ç¾©.pdf' 或 '3.2 æ•¸åˆ—èˆ‡ç´šæ•¸.pdf' 還原為 '3.2 數列與級數.pdf')
  * 
@@ -80,13 +121,30 @@ export function sanitizeFilename(filename) {
  * @param {string} [params.courseId]
  * @returns {Promise<Object>} 建立之 Document 資料表物件
  */
-export async function uploadDocument({ userId, file, courseId = null }) {
+export async function uploadDocument({ userId, file, courseId = null, tags = [] }) {
   if (!file) {
     const err = new Error('請選擇要上傳的檔案');
     err.code = 'NO_FILE_PROVIDED';
     err.status = 400;
     throw err;
   }
+
+  // 若有指定課程，驗證課程存在且屬於目前使用者
+  const normalizedCourseId = courseId && courseId !== 'uncategorized' ? courseId : null;
+  if (normalizedCourseId) {
+    const courseRes = await query(
+      'SELECT id FROM courses WHERE id = $1 AND user_id = $2',
+      [normalizedCourseId, userId]
+    );
+    if (courseRes.rowCount === 0) {
+      const err = new Error('指定的課程資料夾不存在或您無權限使用');
+      err.code = 'COURSE_NOT_FOUND';
+      err.status = 404;
+      throw err;
+    }
+  }
+
+  const normalizedTags = normalizeTags(tags);
 
   // 完整保留並安全處理繁簡中文檔名（絕對不將中文轉為 x）
   const originalFilename = sanitizeFilename(file.originalname);
@@ -122,24 +180,25 @@ export async function uploadDocument({ userId, file, courseId = null }) {
     INSERT INTO documents (
       id, user_id, course_id, original_filename, storage_path, file_size,
       mime_type, file_extension, checksum_sha256, status, processing_version,
-      retry_count, reprocess_count
-    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending', 1, 0, 0)
+      retry_count, reprocess_count, tags
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending', 1, 0, 0, $10)
     RETURNING id, user_id, course_id, original_filename, storage_path, file_size,
               mime_type, file_extension, checksum_sha256, status, processing_version,
-              created_at, updated_at;
+              tags, created_at, updated_at;
   `;
 
   try {
     const res = await query(insertSql, [
       docId,
       userId,
-      courseId || null,
+      normalizedCourseId,
       originalFilename,
       saveResult.storagePath,
       saveResult.size,
       mimeType,
       ext,
       saveResult.checksum,
+      normalizedTags,
     ]);
     return res.rows[0];
   } catch (err) {
@@ -149,17 +208,28 @@ export async function uploadDocument({ userId, file, courseId = null }) {
   }
 }
 
+const SORT_FIELD_MAP = {
+  created_at: 'created_at',
+  updated_at: 'updated_at',
+  original_filename: 'original_filename',
+  file_size: 'file_size',
+};
+
 /**
- * 查詢使用者文件清單 (嚴格多租戶 user_id 隔離)
- * @param {Object} params
- * @param {string} params.userId
- * @param {string} [params.courseId]
- * @param {string} [params.status]
- * @param {number} [params.page=1]
- * @param {number} [params.limit=20]
- * @returns {Promise<{ items: Array, total: number, page: number, limit: number }>}
+ * 查詢使用者文件清單 (嚴格多租戶 user_id 隔離 + 課程/標籤/關鍵字篩選與排序)
  */
-export async function listDocuments({ userId, courseId, status, page = 1, limit = 20 }) {
+export async function listDocuments({
+  userId,
+  courseId,
+  tag,
+  keyword,
+  status,
+  fileType,
+  sortBy = 'created_at',
+  sortOrder = 'DESC',
+  page = 1,
+  limit = 20,
+}) {
   const p = Math.max(1, parseInt(page, 10) || 1);
   const l = Math.min(100, Math.max(1, parseInt(limit, 10) || 20));
   const offset = (p - 1) * l;
@@ -167,15 +237,51 @@ export async function listDocuments({ userId, courseId, status, page = 1, limit 
   const conditions = ['user_id = $1'];
   const params = [userId];
 
-  if (courseId) {
+  if (courseId === 'uncategorized') {
+    conditions.push('course_id IS NULL');
+  } else if (courseId && courseId !== 'all') {
     params.push(courseId);
     conditions.push(`course_id = $${params.length}`);
   }
 
-  if (status) {
-    params.push(status);
+  if (tag && typeof tag === 'string' && tag.trim()) {
+    params.push(tag.trim());
+    conditions.push(`$${params.length} = ANY(tags)`);
+  }
+
+  if (status && typeof status === 'string' && status.trim()) {
+    params.push(status.trim());
     conditions.push(`status = $${params.length}`);
   }
+
+  if (fileType && typeof fileType === 'string' && fileType.trim()) {
+    const normalizedExt = fileType.trim().startsWith('.')
+      ? fileType.trim().toLowerCase()
+      : `.${fileType.trim().toLowerCase()}`;
+    params.push(normalizedExt);
+    conditions.push(`file_extension = $${params.length}`);
+  }
+
+  if (keyword && typeof keyword === 'string' && keyword.trim()) {
+    const kw = keyword.trim();
+    params.push(`%${kw}%`);
+    const likeIdx = params.length;
+    params.push(kw);
+    const tsIdx = params.length;
+    conditions.push(`(
+      original_filename ILIKE $${likeIdx}
+      OR EXISTS (SELECT 1 FROM unnest(tags) AS t WHERE t ILIKE $${likeIdx})
+      OR EXISTS (
+        SELECT 1 FROM document_chunks dc
+        WHERE dc.document_id = documents.id
+          AND dc.user_id = documents.user_id
+          AND (dc.search_vector @@ plainto_tsquery('simple', $${tsIdx}) OR dc.content ILIKE $${likeIdx})
+      )
+    )`);
+  }
+
+  const safeSortField = SORT_FIELD_MAP[sortBy] || 'created_at';
+  const safeSortOrder = String(sortOrder).toUpperCase() === 'ASC' ? 'ASC' : 'DESC';
 
   const whereClause = conditions.join(' AND ');
 
@@ -190,11 +296,13 @@ export async function listDocuments({ userId, courseId, status, page = 1, limit 
 
   const dataSql = `
     SELECT id, user_id, course_id, original_filename, file_size, mime_type,
-           file_extension, checksum_sha256, status, error_message,
+           file_extension, checksum_sha256, status, error_message, tags,
+           (SELECT name FROM courses WHERE id = documents.course_id AND user_id = documents.user_id) AS course_name,
+           (SELECT color FROM courses WHERE id = documents.course_id AND user_id = documents.user_id) AS course_color,
            created_at, updated_at
     FROM documents
     WHERE ${whereClause}
-    ORDER BY created_at DESC
+    ORDER BY ${safeSortField} ${safeSortOrder}
     LIMIT $${limitParamIdx} OFFSET $${offsetParamIdx};
   `;
   const dataRes = await query(dataSql, params);
@@ -208,6 +316,47 @@ export async function listDocuments({ userId, courseId, status, page = 1, limit 
 }
 
 /**
+ * 更新文件所屬課程與標籤 (多租戶隔離)
+ */
+export async function updateDocumentMetadata({ id, userId, courseId, tags }) {
+  const existing = await getDocumentById({ id, userId });
+
+  let nextCourseId = existing.course_id;
+  if (courseId !== undefined) {
+    if (!courseId || courseId === 'uncategorized') {
+      nextCourseId = null;
+    } else {
+      const courseRes = await query(
+        'SELECT id FROM courses WHERE id = $1 AND user_id = $2',
+        [courseId, userId]
+      );
+      if (courseRes.rowCount === 0) {
+        const err = new Error('指定的課程資料夾不存在或您無權限使用');
+        err.code = 'COURSE_NOT_FOUND';
+        err.status = 404;
+        throw err;
+      }
+      nextCourseId = courseId;
+    }
+  }
+
+  const nextTags = tags !== undefined ? normalizeTags(tags) : (existing.tags || []);
+
+  const updateSql = `
+    UPDATE documents
+    SET course_id = $1, tags = $2, updated_at = NOW()
+    WHERE id = $3 AND user_id = $4
+    RETURNING id, user_id, course_id, original_filename, file_size, mime_type,
+              file_extension, checksum_sha256, status, error_message, tags,
+              (SELECT name FROM courses WHERE id = documents.course_id AND user_id = documents.user_id) AS course_name,
+              (SELECT color FROM courses WHERE id = documents.course_id AND user_id = documents.user_id) AS course_color,
+              created_at, updated_at;
+  `;
+  const res = await query(updateSql, [nextCourseId, nextTags, id, userId]);
+  return res.rows[0];
+}
+
+/**
  * 取得單一文件詳細資訊 (校驗 user_id 防止 IDOR)
  * @param {Object} params
  * @param {string} params.id
@@ -218,7 +367,7 @@ export async function getDocumentById({ id, userId }) {
   const sql = `
     SELECT id, user_id, course_id, original_filename, storage_path, file_size,
            mime_type, file_extension, checksum_sha256, status, error_message,
-           processing_version, retry_count, reprocess_count, created_at, updated_at
+           tags, processing_version, retry_count, reprocess_count, created_at, updated_at
     FROM documents
     WHERE id = $1 AND user_id = $2;
   `;

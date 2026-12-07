@@ -5,6 +5,7 @@ import {
   uploadDocument,
   listDocuments,
   getDocumentById,
+  updateDocumentMetadata,
   deleteDocument,
   fixFilenameEncoding,
   sanitizeFilename,
@@ -38,10 +39,12 @@ router.post('/upload', upload.single('file'), async (req, res, next) => {
       req.file.originalname = sanitizeFilename(req.file.originalname);
     }
     const courseId = req.body.courseId || null;
+    const tags = req.body.tags || [];
     const document = await uploadDocument({
       userId: req.user.id,
       file: req.file,
       courseId,
+      tags,
     });
 
     // 非同步自動觸發背景解析 (不阻塞 HTTP 回應；測試環境下避免懸掛未等待之非同步連線)
@@ -88,16 +91,43 @@ router.post('/:id/process', async (req, res, next) => {
  */
 router.get('/', async (req, res, next) => {
   try {
-    const { courseId, status, page, limit } = req.query;
+    const { courseId, tag, keyword, status, fileType, sortBy, sortOrder, page, limit } = req.query;
     const result = await listDocuments({
       userId: req.user.id,
       courseId,
+      tag,
+      keyword,
       status,
+      fileType,
+      sortBy,
+      sortOrder,
       page,
       limit,
     });
     return successResponse(res, result, 200);
   } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * @route PATCH /api/documents/:id
+ * @desc 更新文件所屬課程與標籤
+ */
+router.patch('/:id', async (req, res, next) => {
+  try {
+    const { courseId, tags } = req.body;
+    const updated = await updateDocumentMetadata({
+      id: req.params.id,
+      userId: req.user.id,
+      courseId,
+      tags,
+    });
+    return successResponse(res, updated, 200, '講義分類與標籤已更新');
+  } catch (err) {
+    if (err.status) {
+      return errorResponse(res, err.code, err.message, err.status);
+    }
     next(err);
   }
 });

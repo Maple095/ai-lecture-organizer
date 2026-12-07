@@ -1,7 +1,9 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { apiFetch } from './utils/api';
 import Layout from './components/Layout';
 import AuthPanel from './components/AuthPanel';
+import CourseSidebar from './components/CourseSidebar';
 import DocumentUpload from './components/DocumentUpload';
 import DocumentList from './components/DocumentList';
 import SearchPanel from './components/SearchPanel';
@@ -11,8 +13,36 @@ function MainDashboard() {
   const { user } = useAuth();
   const [activeTab, setActiveTab] = useState('documents'); // 'documents' | 'search' | 'chat'
   const [refreshTrigger, setRefreshTrigger] = useState(0);
+  const [courses, setCourses] = useState([]);
+  const [selectedCourseId, setSelectedCourseId] = useState('all');
+
+  const loadCourses = useCallback(async () => {
+    if (!user) {
+      setCourses([]);
+      return;
+    }
+    try {
+      const res = await apiFetch('/api/courses');
+      const json = await res.json();
+      if (res.ok && json.success) {
+        setCourses(json.data.items || []);
+      }
+    } catch (err) {
+      console.error('Failed to load courses:', err);
+    }
+  }, [user]);
+
+  useEffect(() => {
+    loadCourses();
+  }, [loadCourses]);
 
   function handleUploadSuccess() {
+    setRefreshTrigger(prev => prev + 1);
+    loadCourses();
+  }
+
+  function handleCoursesChanged() {
+    loadCourses();
     setRefreshTrigger(prev => prev + 1);
   }
 
@@ -129,8 +159,23 @@ function MainDashboard() {
             {/* 分頁內容 */}
             {activeTab === 'documents' && (
               <div>
-                <DocumentUpload onUploadSuccess={handleUploadSuccess} />
-                <DocumentList refreshTrigger={refreshTrigger} />
+                <CourseSidebar
+                  courses={courses}
+                  selectedCourseId={selectedCourseId}
+                  onSelectCourse={setSelectedCourseId}
+                  onCoursesChanged={handleCoursesChanged}
+                />
+                <DocumentUpload
+                  onUploadSuccess={handleUploadSuccess}
+                  courses={courses}
+                  selectedCourseId={selectedCourseId}
+                />
+                <DocumentList
+                  refreshTrigger={refreshTrigger}
+                  courses={courses}
+                  selectedCourseId={selectedCourseId}
+                  onDocumentsChanged={loadCourses}
+                />
               </div>
             )}
 

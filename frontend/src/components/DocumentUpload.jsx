@@ -1,12 +1,22 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { apiFetch } from '../utils/api';
 
-export default function DocumentUpload({ onUploadSuccess }) {
+export default function DocumentUpload({ onUploadSuccess, courses = [], selectedCourseId = 'all' }) {
   const [file, setFile] = useState(null);
+  const [courseId, setCourseId] = useState('');
+  const [tagsInput, setTagsInput] = useState('');
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState(null);
   const [successMsg, setSuccessMsg] = useState('');
   const fileInputRef = useRef(null);
+
+  useEffect(() => {
+    if (selectedCourseId && selectedCourseId !== 'all' && selectedCourseId !== 'uncategorized') {
+      setCourseId(selectedCourseId);
+    } else if (selectedCourseId === 'uncategorized') {
+      setCourseId('');
+    }
+  }, [selectedCourseId]);
 
   const allowedFormats = ['.pdf', '.docx', '.xlsx', '.pptx', '.txt', '.md', '.csv', '.png', '.jpg'];
 
@@ -37,6 +47,12 @@ export default function DocumentUpload({ onUploadSuccess }) {
 
       const formData = new FormData();
       formData.append('file', file);
+      if (courseId) {
+        formData.append('courseId', courseId);
+      }
+      if (tagsInput.trim()) {
+        formData.append('tags', tagsInput.trim());
+      }
 
       const res = await apiFetch('/api/documents/upload', {
         method: 'POST',
@@ -50,6 +66,7 @@ export default function DocumentUpload({ onUploadSuccess }) {
 
       setSuccessMsg(`「${file.name}」上傳成功，已持久化保存！`);
       setFile(null);
+      setTagsInput('');
       if (fileInputRef.current) fileInputRef.current.value = '';
       if (onUploadSuccess) onUploadSuccess(json.data);
     } catch (err) {
@@ -120,6 +137,51 @@ export default function DocumentUpload({ onUploadSuccess }) {
           </div>
           <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.25rem' }}>
             {file ? `(${(file.size / 1024).toFixed(1)} KB)` : '支援多格式自動分析'}
+          </div>
+        </div>
+
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
+          <div>
+            <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 500, color: 'var(--text-muted)', marginBottom: '0.25rem' }}>
+              歸屬課程資料夾（選填）
+            </label>
+            <select
+              value={courseId}
+              onChange={(e) => setCourseId(e.target.value)}
+              style={{
+                width: '100%',
+                padding: '0.45rem 0.65rem',
+                borderRadius: 'var(--radius)',
+                border: '1px solid var(--border-color)',
+                fontSize: '0.85rem',
+                backgroundColor: '#ffffff',
+              }}
+            >
+              <option value="">未分類</option>
+              {courses.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}{c.code ? ` (${c.code})` : ''}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 500, color: 'var(--text-muted)', marginBottom: '0.25rem' }}>
+              自訂標籤（逗號分隔，選填）
+            </label>
+            <input
+              type="text"
+              placeholder="例如：期中考, 第3章, 重點整理"
+              value={tagsInput}
+              onChange={(e) => setTagsInput(e.target.value)}
+              style={{
+                width: '100%',
+                padding: '0.45rem 0.65rem',
+                borderRadius: 'var(--radius)',
+                border: '1px solid var(--border-color)',
+                fontSize: '0.85rem',
+              }}
+            />
           </div>
         </div>
 

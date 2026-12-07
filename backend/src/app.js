@@ -11,6 +11,7 @@ import { requestLogger } from './middlewares/logger.js';
 import { notFoundHandler, globalErrorHandler } from './middlewares/errorHandler.js';
 import healthRouter from './routes/health.js';
 import authRouter from './routes/auth.js';
+import coursesRouter from './routes/courses.js';
 import documentsRouter from './routes/documents.js';
 import searchRouter from './routes/search.js';
 import chatRouter from './routes/chat.js';
@@ -90,6 +91,7 @@ export function createApp(options = {}) {
   // 6. 核心業務路由
   app.use('/api/health', healthRouter);
   app.use('/api/auth', authRouter);
+  app.use('/api/courses', coursesRouter);
   app.use('/api/documents', documentsRouter);
   app.use('/api/search', searchRouter);
   app.use('/api/chat', chatRouter);

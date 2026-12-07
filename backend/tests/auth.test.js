@@ -1,4 +1,5 @@
 import { jest } from '@jest/globals';
+import crypto from 'crypto';
 import request from 'supertest';
 import bcrypt from 'bcryptjs';
 import { createApp } from '../src/app.js';
@@ -291,6 +292,111 @@ describe('Step 2: Authentication & User Isolation Tests', () => {
         code: 'SESSION_NOT_FOUND',
         status: 404,
       });
+    });
+  });
+
+  describe('4. Forgot Password & Reset Password Tests', () => {
+    test('POST /api/auth/forgot-password should reject invalid email', async () => {
+      const res = await request(app)
+        .post('/api/auth/forgot-password')
+        .send({ email: 'not-an-email' });
+
+      expect(res.status).toBe(400);
+      expect(res.body.success).toBe(false);
+      expect(res.body.error.code).toBe('INVALID_EMAIL');
+    });
+
+    test('POST /api/auth/forgot-password should return 200 without leaking non-existent email', async () => {
+      jest.spyOn(pool, 'query').mockImplementation(async () => ({ rowCount: 0, rows: [] }));
+
+      const res = await request(app)
+        .post('/api/auth/forgot-password')
+        .send({ email: 'missing@example.com' });
+
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.data.resetToken).toBeNull();
+    });
+
+    test('POST /api/auth/forgot-password should generate reset token hash and store it', async () => {
+      let insertedTokenHash = null;
+      jest.spyOn(pool, 'query').mockImplementation(async (sql, params) => {
+        if (typeof sql === 'string' && sql.includes('SELECT id, email, display_name FROM users')) {
+          return {
+            rowCount: 1,
+            rows: [{ id: 'user-reset-1', email: 'reset@example.com', display_name: 'Reset User' }],
+          };
+        }
+        if (typeof sql === 'string' && sql.includes('INSERT INTO password_reset_tokens')) {
+          insertedTokenHash = params[1];
+          return { rowCount: 1, rows: [] };
+        }
+        return { rowCount: 0, rows: [] };
+      });
+
+      const res = await request(app)
+        .post('/api/auth/forgot-password')
+        .send({ email: 'reset@example.com' });
+
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(typeof res.body.data.resetToken).toBe('string');
+      expect(res.body.data.resetToken.length).toBe(32);
+      const expectedHash = crypto.createHash('sha256').update(res.body.data.resetToken).digest('hex');
+      expect(insertedTokenHash).toBe(expectedHash);
+    });
+
+    test('POST /api/auth/reset-password should reject invalid or expired token', async () => {
+      jest.spyOn(pool, 'query').mockImplementation(async () => ({ rowCount: 0, rows: [] }));
+
+      const res = await request(app)
+        .post('/api/auth/reset-password')
+        .send({
+          email: 'reset@example.com',
+          token: 'invalid-token',
+          newPassword: 'newSecurePassword123',
+        });
+
+      expect(res.status).toBe(400);
+      expect(res.body.success).toBe(false);
+      expect(res.body.error.code).toBe('INVALID_OR_EXPIRED_RESET_TOKEN');
+    });
+
+    test('POST /api/auth/reset-password should update password hash and mark token used', async () => {
+      let updatedPasswordHash = null;
+      let markedUsed = false;
+      jest.spyOn(pool, 'query').mockImplementation(async (sql, params) => {
+        if (typeof sql === 'string' && sql.includes('FROM password_reset_tokens t')) {
+          return {
+            rowCount: 1,
+            rows: [{ token_id: 'tok-1', user_id: 'user-reset-1' }],
+          };
+        }
+        if (typeof sql === 'string' && sql.includes('UPDATE users SET password_hash')) {
+          updatedPasswordHash = params[0];
+          return { rowCount: 1, rows: [] };
+        }
+        if (typeof sql === 'string' && sql.includes('UPDATE password_reset_tokens SET used_at')) {
+          markedUsed = true;
+          return { rowCount: 1, rows: [] };
+        }
+        return { rowCount: 0, rows: [] };
+      });
+
+      const res = await request(app)
+        .post('/api/auth/reset-password')
+        .send({
+          email: 'reset@example.com',
+          token: 'valid-reset-token',
+          newPassword: 'newSecurePassword123',
+        });
+
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.data.reset).toBe(true);
+      expect(updatedPasswordHash).toBeTruthy();
+      expect(await bcrypt.compare('newSecurePassword123', updatedPasswordHash)).toBe(true);
+      expect(markedUsed).toBe(true);
     });
   });
 });

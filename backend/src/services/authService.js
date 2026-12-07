@@ -1,5 +1,7 @@
+import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import { query } from '../db/index.js';
+import { config } from '../config/index.js';
 
 const SALT_ROUNDS = 10;
 
@@ -128,5 +130,132 @@ export async function getUserById(id) {
     email: row.email,
     displayName: row.display_name,
     createdAt: row.created_at,
+  };
+}
+
+/**
+ * 申請忘記密碼重設權杖 (15 分鐘有效)
+ * @param {Object} params
+ * @param {string} params.email
+ * @returns {Promise<{ requested: boolean, email: string, resetToken: string | null }>}
+ */
+export async function requestPasswordReset({ email }) {
+  if (!email || !isValidEmail(email)) {
+    const err = new Error('請提供有效格式的 Email 電子郵件信箱');
+    err.code = 'INVALID_EMAIL';
+    err.status = 400;
+    throw err;
+  }
+
+  const normalizedEmail = email.toLowerCase().trim();
+  const findRes = await query(
+    'SELECT id, email, display_name FROM users WHERE email = $1',
+    [normalizedEmail]
+  );
+
+  if (findRes.rowCount === 0) {
+    // 基於資安考量，不對外揭露 Email 是否已註冊
+    return {
+      requested: true,
+      email: normalizedEmail,
+      resetToken: null,
+    };
+  }
+
+  const user = findRes.rows[0];
+  const rawToken = crypto.randomBytes(16).toString('hex');
+  const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+
+  // 使該使用者先前的未使用重設權杖失效
+  await query(
+    'UPDATE password_reset_tokens SET used_at = NOW() WHERE user_id = $1 AND used_at IS NULL',
+    [user.id]
+  );
+
+  await query(
+    `INSERT INTO password_reset_tokens (user_id, token_hash, expires_at)
+     VALUES ($1, $2, NOW() + INTERVAL '15 minutes')`,
+    [user.id, tokenHash]
+  );
+
+  console.log(`[Auth Password Reset] Token generated for userId=${user.id} email=${user.email} token=${rawToken}`);
+
+  const shouldExposeToken = !config.isProduction || process.env.EXPOSE_RESET_TOKEN === 'true';
+
+  return {
+    requested: true,
+    email: normalizedEmail,
+    resetToken: shouldExposeToken ? rawToken : null,
+  };
+}
+
+/**
+ * 驗證重設權杖並更新密碼
+ * @param {Object} params
+ * @param {string} params.email
+ * @param {string} params.token
+ * @param {string} params.newPassword
+ * @returns {Promise<{ reset: boolean, email: string }>}
+ */
+export async function resetPassword({ email, token, newPassword }) {
+  if (!email || !isValidEmail(email)) {
+    const err = new Error('請提供有效格式的 Email 電子郵件信箱');
+    err.code = 'INVALID_EMAIL';
+    err.status = 400;
+    throw err;
+  }
+
+  if (!token || typeof token !== 'string' || !token.trim()) {
+    const err = new Error('請提供重設驗證碼');
+    err.code = 'MISSING_RESET_TOKEN';
+    err.status = 400;
+    throw err;
+  }
+
+  if (!newPassword || typeof newPassword !== 'string' || newPassword.length < 8) {
+    const err = new Error('新密碼長度至少需為 8 個字元');
+    err.code = 'INVALID_PASSWORD_LENGTH';
+    err.status = 400;
+    throw err;
+  }
+
+  const normalizedEmail = email.toLowerCase().trim();
+  const tokenHash = crypto.createHash('sha256').update(token.trim()).digest('hex');
+
+  const findRes = await query(
+    `SELECT t.id AS token_id, u.id AS user_id
+     FROM password_reset_tokens t
+     JOIN users u ON t.user_id = u.id
+     WHERE u.email = $1
+       AND t.token_hash = $2
+       AND t.used_at IS NULL
+       AND t.expires_at > NOW()
+     LIMIT 1`,
+    [normalizedEmail, tokenHash]
+  );
+
+  if (findRes.rowCount === 0) {
+    const err = new Error('重設驗證碼無效或已過期，請重新申請');
+    err.code = 'INVALID_OR_EXPIRED_RESET_TOKEN';
+    err.status = 400;
+    throw err;
+  }
+
+  const { user_id: userId } = findRes.rows[0];
+  const passwordHash = await bcrypt.hash(newPassword, SALT_ROUNDS);
+
+  await query(
+    'UPDATE users SET password_hash = $1, updated_at = NOW() WHERE id = $2',
+    [passwordHash, userId]
+  );
+
+  await query(
+    'UPDATE password_reset_tokens SET used_at = NOW() WHERE user_id = $1 AND used_at IS NULL',
+    [userId]
+  );
+
+  return {
+    reset: true,
+    email: normalizedEmail,
   };
 }

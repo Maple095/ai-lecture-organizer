@@ -156,6 +156,23 @@ CREATE TABLE IF NOT EXISTS "chat_messages" (
   "created_at" timestamp with time zone NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS "idx_chat_messages_session_id" ON "chat_messages"("session_id");
+
+-- 11. 業務資料表: password_reset_tokens (忘記密碼一次性重設權杖)
+CREATE TABLE IF NOT EXISTS "password_reset_tokens" (
+  "id" uuid PRIMARY KEY DEFAULT uuid_generate_v4(),
+  "user_id" uuid NOT NULL REFERENCES "users"("id") ON DELETE CASCADE,
+  "token_hash" varchar(64) NOT NULL,
+  "expires_at" timestamp with time zone NOT NULL,
+  "used_at" timestamp with time zone,
+  "created_at" timestamp with time zone NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS "idx_password_reset_tokens_user_id" ON "password_reset_tokens"("user_id");
+CREATE INDEX IF NOT EXISTS "idx_password_reset_tokens_hash" ON "password_reset_tokens"("token_hash");
+
+-- Phase 2 模組 2 冪等欄位擴充：課程色彩標籤與文件標籤陣列
+ALTER TABLE "courses" ADD COLUMN IF NOT EXISTS "color" varchar(20) NOT NULL DEFAULT '#2563eb';
+ALTER TABLE "documents" ADD COLUMN IF NOT EXISTS "tags" text[] NOT NULL DEFAULT '{}';
+CREATE INDEX IF NOT EXISTS "idx_documents_tags" ON "documents" USING GIN("tags");
 `;
 
 export async function runMigration() {
