@@ -1,4 +1,6 @@
 import { Router } from 'express';
+import fs from 'fs';
+import { HTML_PREVIEW_EXTENSIONS, renderHtmlPreview } from '../services/previewService.js';
 import multer from 'multer';
 import { requireAuth } from '../middlewares/auth.js';
 import {
@@ -192,6 +194,17 @@ router.get('/:id/preview', async (req, res, next) => {
       id: req.params.id,
       userId: req.user.id,
     });
+
+    // Office 格式 (PPTX/DOCX) 瀏覽器無法原生預覽：轉為 HTML 閱覽頁
+    if (HTML_PREVIEW_EXTENSIONS.includes((doc.file_extension || '').toLowerCase())) {
+      const buffer = await fs.promises.readFile(storageAdapter.resolveSafePath(doc.storage_path));
+      const html = await renderHtmlPreview(doc.file_extension.toLowerCase(), buffer, doc.original_filename);
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Content-Disposition', 'inline');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox");
+      return res.send(html);
+    }
 
     const fileStream = storageAdapter.getFileStream(doc.storage_path);
 

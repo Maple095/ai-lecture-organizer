@@ -11,7 +11,10 @@ export default function AiChatPanel() {
   const [showSettings, setShowSettings] = useState(false);
   const [apiKey, setApiKey] = useState(() => sessionStorage.getItem('custom_ai_api_key') || '');
   const [apiBaseUrl, setApiBaseUrl] = useState(() => sessionStorage.getItem('custom_ai_base_url') || '');
-  const [modelName, setModelName] = useState(() => sessionStorage.getItem('custom_ai_model') || 'gpt-4o-mini');
+  const [modelName, setModelName] = useState(() => {
+    const saved = sessionStorage.getItem('custom_ai_model') || 'gpt-4o-mini';
+    return /^gemini-1\.5/.test(saved) ? 'gemini-2.5-flash' : saved; // gemini-1.5 已下架
+  });
 
   const [messages, setMessages] = useState([
     {
@@ -55,7 +58,7 @@ export default function AiChatPanel() {
   function applyPreset(provider) {
     if (provider === 'gemini') {
       updateSetting('apiBaseUrl', 'https://generativelanguage.googleapis.com/v1beta/openai/');
-      updateSetting('modelName', 'gemini-1.5-flash');
+      updateSetting('modelName', 'gemini-2.5-flash');
     } else if (provider === 'openai') {
       updateSetting('apiBaseUrl', 'https://api.openai.com/v1');
       updateSetting('modelName', 'gpt-4o-mini');

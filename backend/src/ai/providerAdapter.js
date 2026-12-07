@@ -41,6 +41,26 @@ export function resolveChatCompletionUrl(baseUrl) {
 }
 
 /**
+ * Gemini 模型名稱標準化：移除 models/ 前綴；已停用的 gemini-1.5-* / gemini-pro 或誤用 gpt-* 一律改用 gemini-2.5-flash，避免 404
+ */
+export const GEMINI_DEFAULT_MODEL = 'gemini-2.5-flash';
+export function resolveGeminiModel(model) {
+  let m = (model || '').trim().replace(/^models\//, '');
+  if (!m || m.startsWith('gpt-') || /^gemini-1\.5/.test(m) || m === 'gemini-pro' || m === 'gemini-1.0-pro') {
+    return GEMINI_DEFAULT_MODEL;
+  }
+  return m;
+}
+
+/**
+ * 從各家錯誤回應 (物件或 Gemini 的陣列包裝) 取出錯誤訊息
+ */
+export function extractProviderErrorMessage(errJson) {
+  const first = Array.isArray(errJson) ? errJson[0] : errJson;
+  return first?.error?.message || first?.message || null;
+}
+
+/**
  * OpenAI 相容之通用 AI 模型適配器 (支援 OpenAI, Gemini, DeepSeek, Ollama 等)
  */
 export class AiProviderAdapter {
@@ -65,10 +85,10 @@ export class AiProviderAdapter {
 
     const endpoint = resolveChatCompletionUrl(this.baseUrl);
 
-    // 自動相容性處理：若使用 Google Gemini 官方 OpenAI 端點但模型仍為預設 gpt-*，自動優化為 gemini-1.5-flash 避免 404
+    // Gemini 端點：自動修正無效/已停用模型名稱 (例如 gemini-1.5-flash 已下架會回 404)
     let targetModel = this.model;
-    if (endpoint.includes('generativelanguage.googleapis.com') && targetModel.startsWith('gpt-')) {
-      targetModel = 'gemini-1.5-flash';
+    if (endpoint.includes('generativelanguage.googleapis.com')) {
+      targetModel = resolveGeminiModel(targetModel);
     }
 
     // 發出請求前明確記錄日誌 (提供 Render Logs 追蹤真實請求路徑與模型)
@@ -101,8 +121,9 @@ export class AiProviderAdapter {
         try {
           const errJson = await response.json();
           details = errJson;
-          if (errJson.error?.message) {
-            errMessage = errJson.error.message;
+          const msg = extractProviderErrorMessage(errJson);
+          if (msg) {
+            errMessage = `${msg} (HTTP ${response.status}, model: ${targetModel})`;
           }
         } catch {
           try {

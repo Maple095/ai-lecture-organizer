@@ -1,7 +1,7 @@
 import { jest } from '@jest/globals';
 import request from 'supertest';
 import { createApp } from '../src/app.js';
-import { AiProviderAdapter, aiProvider, resolveChatCompletionUrl } from '../src/ai/providerAdapter.js';
+import { AiProviderAdapter, aiProvider, resolveChatCompletionUrl, resolveGeminiModel, extractProviderErrorMessage } from '../src/ai/providerAdapter.js';
 import { searchService } from '../src/services/searchService.js';
 import { askQuestionWithRag } from '../src/services/aiService.js';
 
