@@ -53,18 +53,66 @@ describe('Step 7: AI RAG & Provider Adapter Tests', () => {
   });
 
   describe('2. RAG Retrieval & Prompt Assembly Tests', () => {
-    test('should honestly report insufficient context when no chunks match', async () => {
-      // Mock searchChunks to return empty array
+    test('should honestly report when no completed lecture chunks exist even after fallback', async () => {
+      // Mock both searchChunks and getChunksByScope to return empty array
       jest.spyOn(searchService, 'searchChunks').mockResolvedValue([]);
+      jest.spyOn(searchService, 'getChunksByScope').mockResolvedValue([]);
 
       const result = await askQuestionWithRag({
         userId: mockUserId,
-        question: '請問什麼是量子糾纏？',
+        question: '請問這份講義在說什麼？',
       });
 
       expect(result.hasSufficientContext).toBe(false);
       expect(result.citations).toEqual([]);
-      expect(result.answer).toContain('查無與此問題相關的參考內容');
+      expect(result.answer).toContain('目前尚無已解析的講義內容，請先上傳檔案');
+    });
+
+    test('should fallback to leading chunks when FTS returns 0 chunks for broad summary questions', async () => {
+      jest.spyOn(searchService, 'searchChunks').mockResolvedValue([]);
+      const fallbackSpy = jest.spyOn(searchService, 'getChunksByScope').mockResolvedValue([
+        {
+          id: 'chunk-lead-1',
+          document_id: 'doc-summary-1',
+          chunk_index: 0,
+          content: '第一章介紹雲端運算的三大服務模式：IaaS、PaaS 與 SaaS。',
+          page_number: 1,
+          source_location: { type: 'pdf', pageNumber: 1 },
+          original_filename: 'Cloud_Ch1.pdf',
+          file_extension: '.pdf',
+        },
+        {
+          id: 'chunk-lead-2',
+          document_id: 'doc-summary-1',
+          chunk_index: 1,
+          content: '虛擬化技術與容器化（Docker/Kubernetes）是現代雲端架構的核心基石。',
+          page_number: 2,
+          source_location: { type: 'pdf', pageNumber: 2 },
+          original_filename: 'Cloud_Ch1.pdf',
+          file_extension: '.pdf',
+        },
+      ]);
+
+      jest.spyOn(aiProvider, 'generateChatCompletion').mockResolvedValue({
+        content: '本篇講義主要介紹雲端運算三大服務模式（IaaS/PaaS/SaaS）與容器化架構 [來源 1][來源 2]。',
+        usage: { total_tokens: 180 },
+        model: 'gpt-4o-mini',
+      });
+
+      const result = await askQuestionWithRag({
+        userId: mockUserId,
+        question: '這篇講義在說什麼？幫我總結重點',
+        documentId: 'doc-summary-1',
+      });
+
+      expect(fallbackSpy).toHaveBeenCalledWith(expect.objectContaining({
+        userId: mockUserId,
+        documentId: 'doc-summary-1',
+        limit: 8,
+      }));
+      expect(result.hasSufficientContext).toBe(true);
+      expect(result.citations).toHaveLength(2);
+      expect(result.answer).toContain('雲端運算');
     });
 
     test('should assemble context and return answer with citations when chunks match', async () => {

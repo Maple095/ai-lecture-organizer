@@ -31,14 +31,36 @@ export async function askQuestionWithRag({
   }
 
   // 1. 檢索相關講義 Chunks (支援單一講義或單一課程範圍，嚴格多租戶隔離)
-  const chunks = await searchService.searchChunks({
+  let chunks = await searchService.searchChunks({
     userId,
     queryStr: question,
     mode: 'or',
     courseId: courseId || null,
     documentId: documentId || null,
-    limit: 6,
+    limit: 8,
   });
+
+  // 2. 退回機制 (Broad-Query Fallback)：若全文檢索回傳 0 筆，改依 chunk_index 由小到大撈取前 8 個已解析段落
+  if (chunks.length === 0) {
+    chunks = await searchService.getChunksByScope({
+      userId,
+      courseId: courseId || null,
+      documentId: documentId || null,
+      limit: 8,
+    });
+    if (chunks.length > 0) {
+      console.log(`[RAG Service] FTS returned 0 chunks; fallback retrieved ${chunks.length} leading chunks for broad query`);
+    }
+  }
+
+  // 3. 只有在選定範圍內完全沒有任何已解析且非空的講義段落時，才回覆尚無講義
+  if (chunks.length === 0) {
+    return {
+      answer: '目前尚無已解析的講義內容，請先上傳檔案。',
+      citations: [],
+      hasSufficientContext: false,
+    };
+  }
 
   const citations = chunks.map((c, idx) => {
     const pageNumber = c.page_number ?? c.source_location?.pageNumber ?? c.source_location?.slideNumber ?? null;
@@ -53,15 +75,6 @@ export async function askQuestionWithRag({
       snippet: c.content.slice(0, 220),
     };
   });
-
-  // 2. 若完全沒有檢索到任何講義內容，誠實回覆使用者
-  if (chunks.length === 0) {
-    return {
-      answer: '抱歉，在您目前選定的講義範圍中查無與此問題相關的參考內容。請確認是否已上傳並完成解析，或嘗試放寬問答範圍與關鍵字。',
-      citations: [],
-      hasSufficientContext: false,
-    };
-  }
 
   // 3. 組裝 Context 提示詞（附帶頁碼標示）
   const contextText = chunks.map((c, idx) => {

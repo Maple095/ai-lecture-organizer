@@ -187,7 +187,9 @@ export async function getChunksByScope({
            d.original_filename, d.file_extension, d.course_id
     FROM document_chunks c
     JOIN documents d ON d.id = c.document_id
-    WHERE c.user_id = $1${scopeFilters}
+    WHERE c.user_id = $1
+      AND d.status = 'completed'
+      AND LENGTH(TRIM(c.content)) > 0${scopeFilters}
     ORDER BY d.created_at DESC, c.chunk_index ASC
     LIMIT $${limitIdx};
   `;
