@@ -343,20 +343,5 @@ describe('Step 3: Document Management System Tests', () => {
       expect(res.body.success).toBe(false);
       expect(res.body.error.message).toBe('此舊檔案已失效，請重新上傳');
     });
-
-    test('DELETE /api/documents/storage/purge-binary should clear file_data for current user', async () => {
-      jest.spyOn(pool, 'query').mockImplementation(async (sql, params) => {
-        if (typeof sql === 'string' && sql.includes('SET file_data = NULL')) {
-          expect(params).toEqual([mockUserId]);
-          return { rowCount: 3, rows: [] };
-        }
-        return { rowCount: 0, rows: [] };
-      });
-
-      const res = await request(authApp).delete('/api/documents/storage/purge-binary');
-      expect(res.status).toBe(200);
-      expect(res.body.success).toBe(true);
-      expect(res.body.data.purgedCount).toBe(3);
-    });
   });
 });

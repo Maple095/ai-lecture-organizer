@@ -20,11 +20,12 @@ router.use(requireAuth);
  */
 router.post('/ask', async (req, res, next) => {
   try {
-    const { question, documentId, apiKey, baseUrl, model } = req.body;
+    const { question, documentId, courseId, apiKey, baseUrl, model } = req.body;
     const result = await askQuestionWithRag({
       userId: req.user.id,
       question,
       documentId,
+      courseId,
       apiKey,
       baseUrl,
       model,

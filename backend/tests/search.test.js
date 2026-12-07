@@ -121,5 +121,45 @@ describe('Step 6: Full-Text Search (Chinese 2-gram) Tests', () => {
       expect(res.body.data.items[0].source_location.pageNumber).toBe(3);
       expect(querySpy).toHaveBeenCalled();
     });
+
+    test('searchChunks should support courseId, documentId filters and hybrid ranking', async () => {
+      let capturedSql = '';
+      let capturedParams = [];
+      jest.spyOn(pool, 'query').mockImplementation(async (sql, params) => {
+        capturedSql = sql;
+        capturedParams = params;
+        return {
+          rowCount: 1,
+          rows: [{
+            id: 'chunk-hyb-1',
+            document_id: 'doc-target',
+            chunk_index: 2,
+            content: 'B-Tree 索引與雜湊索引比較',
+            page_number: 7,
+            source_location: { type: 'pdf', pageNumber: 7 },
+            original_filename: 'DB_Ch4.pdf',
+            file_extension: '.pdf',
+            rank: 0.9,
+          }],
+        };
+      });
+
+      const rows = await searchChunks({
+        userId: mockUserId,
+        queryStr: 'B-Tree',
+        courseId: 'course-db',
+        documentId: 'doc-target',
+        limit: 5,
+      });
+
+      expect(rows).toHaveLength(1);
+      expect(rows[0].page_number).toBe(7);
+      expect(capturedSql).toContain('AND d.course_id =');
+      expect(capturedSql).toContain('AND c.document_id =');
+      expect(capturedSql).toContain('ts_rank_cd');
+      expect(capturedSql).toContain('ILIKE');
+      expect(capturedParams).toContain('course-db');
+      expect(capturedParams).toContain('doc-target');
+    });
   });
 });

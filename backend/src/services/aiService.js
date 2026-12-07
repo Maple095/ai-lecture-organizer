@@ -18,6 +18,7 @@ export async function askQuestionWithRag({
   userId,
   question,
   documentId = null,
+  courseId = null,
   apiKey = null,
   baseUrl = null,
   model = null
@@ -29,35 +30,44 @@ export async function askQuestionWithRag({
     throw err;
   }
 
-  // 1. 檢索相關講義 Chunks (多租戶隔離保護)
+  // 1. 檢索相關講義 Chunks (支援單一講義或單一課程範圍，嚴格多租戶隔離)
   const chunks = await searchService.searchChunks({
     userId,
     queryStr: question,
     mode: 'or',
+    courseId: courseId || null,
+    documentId: documentId || null,
     limit: 6,
   });
 
-  const citations = chunks.map((c, idx) => ({
-    citationIndex: idx + 1,
-    chunkId: c.id,
-    documentId: c.document_id,
-    filename: c.original_filename,
-    sourceLocation: c.source_location,
-    snippet: c.content.slice(0, 200),
-  }));
+  const citations = chunks.map((c, idx) => {
+    const pageNumber = c.page_number ?? c.source_location?.pageNumber ?? c.source_location?.slideNumber ?? null;
+    return {
+      citationIndex: idx + 1,
+      chunkId: c.id,
+      documentId: c.document_id,
+      filename: c.original_filename,
+      fileExtension: c.file_extension || null,
+      pageNumber,
+      sourceLocation: c.source_location,
+      snippet: c.content.slice(0, 220),
+    };
+  });
 
   // 2. 若完全沒有檢索到任何講義內容，誠實回覆使用者
   if (chunks.length === 0) {
     return {
-      answer: '抱歉，在您目前上傳的講義中查無與此問題相關的參考內容。請確認是否已上傳相應科目的講義，或嘗試換個關鍵字提問。',
+      answer: '抱歉，在您目前選定的講義範圍中查無與此問題相關的參考內容。請確認是否已上傳並完成解析，或嘗試放寬問答範圍與關鍵字。',
       citations: [],
       hasSufficientContext: false,
     };
   }
 
-  // 3. 組裝 Context 提示詞
+  // 3. 組裝 Context 提示詞（附帶頁碼標示）
   const contextText = chunks.map((c, idx) => {
-    return `[來源 ${idx + 1}] 檔案: ${c.original_filename}\n內容: ${c.content}`;
+    const pageNum = c.page_number ?? c.source_location?.pageNumber ?? c.source_location?.slideNumber ?? null;
+    const pageHint = pageNum ? ` (第 ${pageNum} 頁)` : '';
+    return `[來源 ${idx + 1}] 檔案: ${c.original_filename}${pageHint}\n內容: ${c.content}`;
   }).join('\n\n');
 
   const systemPrompt = `你是一位專業且嚴謹的大學課程助教。

@@ -62,12 +62,13 @@ export function buildTsQueryString(tokens, mode = 'or') {
 }
 
 /**
- * 執行全文檢索查詢 (多租戶隔離)
+ * 執行混合檢索查詢 (Full-Text 2-gram + 精確子字串加權評分，嚴格多租戶隔離)
  * @param {Object} params
  * @param {string} params.userId - 目前登入使用者 ID (強制綁定)
  * @param {string} params.queryStr - 搜尋關鍵字
  * @param {'or'|'and'|'phrase'} [params.mode='or']
- * @param {string} [params.courseId]
+ * @param {string} [params.courseId] - 選填，限定單一課程範圍
+ * @param {string} [params.documentId] - 選填，限定單一講義範圍
  * @param {number} [params.limit=20]
  * @param {number} [params.offset=0]
  * @returns {Promise<Array<Object>>}
@@ -77,6 +78,7 @@ export async function searchChunks({
   queryStr,
   mode = 'or',
   courseId = null,
+  documentId = null,
   limit = 20,
   offset = 0,
 }) {
@@ -84,8 +86,10 @@ export async function searchChunks({
     return [];
   }
 
+  const trimmedQuery = queryStr.trim();
+
   // 1. 中文 2-gram 切詞
-  const tokens = tokenizeChinese2Gram(queryStr);
+  const tokens = tokenizeChinese2Gram(trimmedQuery);
   if (tokens.length === 0) {
     return [];
   }
@@ -99,12 +103,18 @@ export async function searchChunks({
   const l = Math.min(100, Math.max(1, parseInt(limit, 10) || 20));
   const off = Math.max(0, parseInt(offset, 10) || 0);
 
-  // 3. 參數化 SQL 查詢 (強制 user_id 隔離，杜絕 IDOR)
-  const params = [userId, tsQueryStr];
-  let courseFilter = '';
+  // 3. 參數化 SQL 查詢 (強制 user_id 隔離，支援課程與單文件範圍過濾)
+  const params = [userId, tsQueryStr, `%${trimmedQuery}%`];
+  let scopeFilters = '';
+
   if (courseId) {
     params.push(courseId);
-    courseFilter = `AND d.course_id = $${params.length}`;
+    scopeFilters += `\n      AND d.course_id = $${params.length}`;
+  }
+
+  if (documentId) {
+    params.push(documentId);
+    scopeFilters += `\n      AND c.document_id = $${params.length}`;
   }
 
   params.push(l);
@@ -112,16 +122,21 @@ export async function searchChunks({
   params.push(off);
   const offsetIdx = params.length;
 
-  // 4. 使用 ts_rank_cd 進行相關度權重排序
+  // 4. 混合評分：ts_rank_cd 全文相關度 + 精確子字串匹配加權
   const sql = `
     SELECT c.id, c.document_id, c.chunk_index, c.content, c.source_location,
+           COALESCE(
+             c.page_number,
+             (c.source_location->>'pageNumber')::int,
+             (c.source_location->>'slideNumber')::int
+           ) AS page_number,
            d.original_filename, d.file_extension, d.course_id,
-           ts_rank_cd(c.search_vector, to_tsquery('simple', $2)) AS rank
+           (ts_rank_cd(c.search_vector, to_tsquery('simple', $2))
+             + CASE WHEN c.content ILIKE $3 THEN 0.5 ELSE 0 END) AS rank
     FROM document_chunks c
     JOIN documents d ON d.id = c.document_id
     WHERE c.user_id = $1
-      AND c.search_vector @@ to_tsquery('simple', $2)
-      ${courseFilter}
+      AND (c.search_vector @@ to_tsquery('simple', $2) OR c.content ILIKE $3)${scopeFilters}
     ORDER BY rank DESC, c.chunk_index ASC
     LIMIT $${limitIdx} OFFSET $${offsetIdx};
   `;

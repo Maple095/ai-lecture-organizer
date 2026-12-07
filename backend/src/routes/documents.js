@@ -8,7 +8,6 @@ import {
   listDocuments,
   getDocumentById,
   getDocumentBinary,
-  purgeUserDocumentBinaries,
   updateDocumentMetadata,
   deleteDocument,
   fixFilenameEncoding,
@@ -275,24 +274,6 @@ router.get('/:id/preview', async (req, res, next) => {
     if (err.status) {
       return errorResponse(res, err.code, err.message, err.status);
     }
-    next(err);
-  }
-});
-
-/**
- * @route DELETE /api/documents/storage/purge-binary
- * @desc 清除目前使用者名下所有講義的 file_data 二進位資料，保留純文字切片與 AI 問答能力
- */
-router.delete('/storage/purge-binary', async (req, res, next) => {
-  try {
-    const result = await purgeUserDocumentBinaries(req.user.id);
-    return successResponse(
-      res,
-      result,
-      200,
-      `已成功釋放 ${result.purgedCount} 份講義的原始檔案空間（仍保留 AI 問答與搜尋能力）`
-    );
-  } catch (err) {
     next(err);
   }
 });

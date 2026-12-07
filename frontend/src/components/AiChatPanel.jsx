@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import MarkdownRenderer from './MarkdownRenderer';
-import { apiFetch } from '../utils/api';
+import { apiFetch, getDocumentActionUrl } from '../utils/api';
 
 export default function AiChatPanel() {
   const [question, setQuestion] = useState('');
@@ -27,7 +27,36 @@ export default function AiChatPanel() {
   ]);
   const [expandedCitation, setExpandedCitation] = useState(null);
 
+  // 問答範圍限制 (全部講義 / 單一課程 / 單一講義)
+  const [scopeType, setScopeType] = useState('all'); // 'all' | 'course' | 'document'
+  const [selectedCourseId, setSelectedCourseId] = useState('');
+  const [selectedDocumentId, setSelectedDocumentId] = useState('');
+  const [courses, setCourses] = useState([]);
+  const [documents, setDocuments] = useState([]);
+
   const chatBottomRef = useRef(null);
+
+  useEffect(() => {
+    async function loadScopeOptions() {
+      try {
+        const [courseRes, docRes] = await Promise.all([
+          apiFetch('/api/courses'),
+          apiFetch('/api/documents?page=1&limit=100'),
+        ]);
+        if (courseRes.ok) {
+          const cj = await courseRes.json();
+          if (cj.success) setCourses(cj.data?.items || []);
+        }
+        if (docRes.ok) {
+          const dj = await docRes.json();
+          if (dj.success) setDocuments(dj.data?.items || []);
+        }
+      } catch {
+        // ignore scope fetch errors
+      }
+    }
+    loadScopeOptions();
+  }, []);
 
   useEffect(() => {
     chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -87,6 +116,12 @@ export default function AiChatPanel() {
       const payload = {
         question: textToSend.trim(),
       };
+
+      if (scopeType === 'course' && selectedCourseId) {
+        payload.courseId = selectedCourseId;
+      } else if (scopeType === 'document' && selectedDocumentId) {
+        payload.documentId = selectedDocumentId;
+      }
 
       // 若使用者有填入自訂金鑰或端點，隨請求一併傳遞 (優先採用)
       if (apiKey.trim()) {
@@ -154,6 +189,14 @@ export default function AiChatPanel() {
     return '本文';
   }
 
+  function buildCitationPreviewUrl(citation) {
+    const baseUrl = getDocumentActionUrl(citation.documentId, 'preview');
+    const pageNum = citation.pageNumber ?? citation.sourceLocation?.pageNumber ?? citation.sourceLocation?.slideNumber;
+    if (!pageNum) return baseUrl;
+    const isPptx = citation.fileExtension === '.pptx' || citation.sourceLocation?.type === 'pptx';
+    return `${baseUrl}${isPptx ? `#slide-${pageNum}` : `#page=${pageNum}`}`;
+  }
+
   return (
     <div className="card" style={{ marginBottom: '1.5rem', display: 'flex', flexDirection: 'column', height: '660px' }}>
       {/* 標題與操作欄 */}
@@ -194,6 +237,81 @@ export default function AiChatPanel() {
             清空對話
           </button>
         </div>
+      </div>
+
+      {/* 問答範圍選擇列 (全部 / 課程 / 單一講義) */}
+      <div style={{
+        display: 'flex',
+        flexWrap: 'wrap',
+        gap: '0.5rem',
+        alignItems: 'center',
+        backgroundColor: '#f8fafc',
+        border: '1px solid var(--border-color)',
+        borderRadius: 'var(--radius)',
+        padding: '0.45rem 0.75rem',
+        marginBottom: '0.75rem',
+        fontSize: '0.8rem',
+      }}>
+        <span style={{ fontWeight: 600, color: 'var(--text-muted)' }}>🎯 問答範圍：</span>
+        <select
+          value={scopeType}
+          onChange={(e) => setScopeType(e.target.value)}
+          style={{
+            padding: '0.25rem 0.5rem',
+            borderRadius: '6px',
+            border: '1px solid var(--border-color)',
+            fontSize: '0.8rem',
+            backgroundColor: '#ffffff',
+          }}
+        >
+          <option value="all">全部已上傳講義</option>
+          <option value="course">指定課程資料夾</option>
+          <option value="document">指定單一講義</option>
+        </select>
+
+        {scopeType === 'course' && (
+          <select
+            value={selectedCourseId}
+            onChange={(e) => setSelectedCourseId(e.target.value)}
+            style={{
+              flex: '1 1 200px',
+              padding: '0.25rem 0.5rem',
+              borderRadius: '6px',
+              border: '1px solid var(--border-color)',
+              fontSize: '0.8rem',
+              backgroundColor: '#ffffff',
+            }}
+          >
+            <option value="">-- 請選擇課程 --</option>
+            {courses.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}{c.code ? ` (${c.code})` : ''}
+              </option>
+            ))}
+          </select>
+        )}
+
+        {scopeType === 'document' && (
+          <select
+            value={selectedDocumentId}
+            onChange={(e) => setSelectedDocumentId(e.target.value)}
+            style={{
+              flex: '1 1 220px',
+              padding: '0.25rem 0.5rem',
+              borderRadius: '6px',
+              border: '1px solid var(--border-color)',
+              fontSize: '0.8rem',
+              backgroundColor: '#ffffff',
+            }}
+          >
+            <option value="">-- 請選擇講義檔案 --</option>
+            {documents.map((d) => (
+              <option key={d.id} value={d.id}>
+                {d.original_filename}
+              </option>
+            ))}
+          </select>
+        )}
       </div>
 
       {/* 可折疊 AI 設定面板 */}
@@ -381,47 +499,74 @@ export default function AiChatPanel() {
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
                     {msg.citations.map((c, cIdx) => {
                       const isExpanded = expandedCitation === `${index}-${cIdx}`;
+                      const pageNum = c.pageNumber ?? c.sourceLocation?.pageNumber ?? c.sourceLocation?.slideNumber;
                       return (
                         <div key={cIdx} style={{ width: '100%' }}>
-                          <button
-                            type="button"
-                            onClick={() => setExpandedCitation(isExpanded ? null : `${index}-${cIdx}`)}
-                            style={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: '0.35rem',
-                              padding: '0.25rem 0.5rem',
-                              fontSize: '0.75rem',
-                              backgroundColor: '#ffffff',
-                              border: '1px solid #cbd5e1',
-                              borderRadius: '6px',
-                              cursor: 'pointer',
-                              color: 'var(--text-main)',
-                              textAlign: 'left'
-                            }}
-                          >
-                            <span style={{ fontWeight: 700, color: 'var(--primary)' }}>[{c.citationIndex}]</span>
-                            <span style={{ fontWeight: 600 }}>{c.filename}</span>
-                            {c.sourceLocation && (
-                              <span style={{ color: '#0284c7', backgroundColor: '#e0f2fe', padding: '0.1rem 0.35rem', borderRadius: '4px', fontSize: '0.7rem' }}>
-                                {formatLocation(c.sourceLocation)}
-                              </span>
-                            )}
-                            <span style={{ fontSize: '0.65rem', color: '#94a3b8' }}>{isExpanded ? '▲ 收合' : '▼ 查看摘要'}</span>
-                          </button>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem', alignItems: 'center' }}>
+                            <button
+                              type="button"
+                              onClick={() => setExpandedCitation(isExpanded ? null : `${index}-${cIdx}`)}
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '0.35rem',
+                                padding: '0.25rem 0.55rem',
+                                fontSize: '0.75rem',
+                                backgroundColor: isExpanded ? '#eff6ff' : '#ffffff',
+                                border: isExpanded ? '1px solid #93c5fd' : '1px solid #cbd5e1',
+                                borderRadius: '6px',
+                                cursor: 'pointer',
+                                color: 'var(--text-main)',
+                                textAlign: 'left'
+                              }}
+                            >
+                              <span style={{ fontWeight: 700, color: 'var(--primary)' }}>[來源 {c.citationIndex}]</span>
+                              <span style={{ fontWeight: 600 }}>{c.filename}</span>
+                              {c.sourceLocation && (
+                                <span style={{ color: '#0284c7', backgroundColor: '#e0f2fe', padding: '0.1rem 0.35rem', borderRadius: '4px', fontSize: '0.7rem' }}>
+                                  {formatLocation(c.sourceLocation)}
+                                </span>
+                              )}
+                              <span style={{ fontSize: '0.65rem', color: '#94a3b8' }}>{isExpanded ? '▲ 收合' : '▼ 查看原文'}</span>
+                            </button>
+
+                            <a
+                              href={buildCitationPreviewUrl(c)}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '0.25rem',
+                                padding: '0.25rem 0.55rem',
+                                fontSize: '0.72rem',
+                                backgroundColor: '#f0fdf4',
+                                color: '#15803d',
+                                border: '1px solid #bbf7d0',
+                                borderRadius: '6px',
+                                fontWeight: 600,
+                                textDecoration: 'none',
+                              }}
+                              title={pageNum ? `開啟預覽並跳轉至第 ${pageNum} 頁` : '開啟原文預覽'}
+                            >
+                              📖 {pageNum ? `跳轉第 ${pageNum} 頁` : '開啟原文預覽'}
+                            </a>
+                          </div>
 
                           {isExpanded && (
                             <div style={{
                               marginTop: '0.25rem',
-                              padding: '0.5rem 0.75rem',
+                              padding: '0.55rem 0.75rem',
                               backgroundColor: '#f8fafc',
                               border: '1px solid #e2e8f0',
                               borderRadius: '6px',
-                              fontSize: '0.75rem',
+                              fontSize: '0.76rem',
                               color: '#334155',
-                              lineHeight: '1.4',
+                              lineHeight: '1.45',
                             }}>
-                              <div style={{ fontWeight: 600, marginBottom: '0.2rem', color: '#64748b' }}>原文片段：</div>
+                              <div style={{ fontWeight: 600, marginBottom: '0.2rem', color: '#64748b' }}>
+                                原文片段驗證：
+                              </div>
                               {c.snippet}...
                             </div>
                           )}

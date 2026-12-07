@@ -449,18 +449,3 @@ export async function getDocumentBinary({ id, userId }) {
     fileSize: row.file_size ?? null,
   };
 }
-
-/**
- * 清除使用者名下所有講義的 file_data 二進位資料，保留純文字切片與 AI 問答能力
- * @param {string} userId
- * @returns {Promise<{ purgedCount: number }>}
- */
-export async function purgeUserDocumentBinaries(userId) {
-  const sql = `
-    UPDATE documents
-    SET file_data = NULL, updated_at = NOW()
-    WHERE user_id = $1 AND file_data IS NOT NULL;
-  `;
-  const res = await query(sql, [userId]);
-  return { purgedCount: res.rowCount || 0 };
-}

@@ -86,21 +86,23 @@ export async function processDocument(documentId) {
     // 刪除舊 Chunks (MVCC 保證提交前外部搜尋無損)
     await client.query('DELETE FROM document_chunks WHERE document_id = $1;', [doc.id]);
 
-    // 批次寫入新 Chunks，同時生成中文 2-gram search_vector
+    // 批次寫入新 Chunks，同時生成中文 2-gram search_vector 與頁碼定位
     const insertChunkSql = `
       INSERT INTO document_chunks (
-        document_id, user_id, chunk_index, content, source_location, chunking_version, search_vector
-      ) VALUES ($1, $2, $3, $4, $5, 1, to_tsvector('simple', $6));
+        document_id, user_id, chunk_index, content, source_location, page_number, chunking_version, search_vector
+      ) VALUES ($1, $2, $3, $4, $5, $6, 1, to_tsvector('simple', $7));
     `;
 
     for (const chunk of chunks) {
       const tokens = tokenizeChinese2Gram(chunk.content).join(' ');
+      const pageNumber = chunk.sourceLocation?.pageNumber ?? chunk.sourceLocation?.slideNumber ?? null;
       await client.query(insertChunkSql, [
         doc.id,
         doc.user_id,
         chunk.chunkIndex,
         chunk.content,
         JSON.stringify(chunk.sourceLocation),
+        Number.isInteger(pageNumber) ? pageNumber : null,
         tokens,
       ]);
     }

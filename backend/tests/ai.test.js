@@ -172,5 +172,47 @@ describe('Step 7: AI RAG & Provider Adapter Tests', () => {
       expect(res.body.data.model).toBe('deepseek-chat');
       expect(spyCustomGenerate).toHaveBeenCalled();
     });
+
+    test('POST /api/chat/ask should pass courseId and documentId scope and include citation pageNumber', async () => {
+      const searchSpy = jest.spyOn(searchService, 'searchChunks').mockResolvedValue([
+        {
+          id: 'c-scope-1',
+          document_id: 'doc-scope-1',
+          chunk_index: 1,
+          content: 'Deadlock prevention requires breaking one of the four Coffman conditions.',
+          page_number: 12,
+          file_extension: '.pdf',
+          source_location: { type: 'pdf', pageNumber: 12 },
+          original_filename: 'OS_Ch6.pdf',
+        }
+      ]);
+
+      jest.spyOn(aiProvider, 'generateChatCompletion').mockResolvedValue({
+        content: '避免死結需破壞四個必要條件之一 [來源 1]。',
+        usage: {},
+        model: 'gpt-4o-mini',
+      });
+
+      const res = await request(app)
+        .post('/api/chat/ask')
+        .send({
+          question: '如何避免死結？',
+          courseId: 'course-os-1',
+          documentId: 'doc-scope-1',
+        });
+
+      expect(res.status).toBe(200);
+      expect(searchSpy).toHaveBeenCalledWith(expect.objectContaining({
+        userId: mockUserId,
+        courseId: 'course-os-1',
+        documentId: 'doc-scope-1',
+      }));
+      expect(res.body.data.citations[0]).toMatchObject({
+        citationIndex: 1,
+        documentId: 'doc-scope-1',
+        pageNumber: 12,
+        fileExtension: '.pdf',
+      });
+    });
   });
 });

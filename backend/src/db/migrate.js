@@ -183,6 +183,10 @@ ALTER TABLE "documents" ADD COLUMN IF NOT EXISTS "processing_progress" integer N
 ALTER TABLE "documents" ADD COLUMN IF NOT EXISTS "file_data" BYTEA;
 ALTER TABLE "documents" ADD COLUMN IF NOT EXISTS "mime_type" VARCHAR(100);
 ALTER TABLE "documents" ADD COLUMN IF NOT EXISTS "file_size" INTEGER;
+
+-- Phase 2 模組 4 冪等欄位擴充：Chunk 頁碼欄位與索引（支援精確引用跳轉）
+ALTER TABLE "document_chunks" ADD COLUMN IF NOT EXISTS "page_number" integer;
+CREATE INDEX IF NOT EXISTS "idx_chunks_page_number" ON "document_chunks"("document_id", "page_number");
 `;
 
 export async function runMigration() {
