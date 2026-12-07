@@ -5,6 +5,7 @@ import { XlsxParser } from './xlsxParser.js';
 import { DocxParser } from './docxParser.js';
 import { PptxParser } from './pptxParser.js';
 import { PdfParser } from './pdfParser.js';
+import { ImageParser } from './imageParser.js';
 
 // 初始化並註冊各格式 Parser 實例
 const parsers = [
@@ -15,6 +16,7 @@ const parsers = [
   new DocxParser(),
   new PptxParser(),
   new PdfParser(),
+  new ImageParser(),
 ];
 
 /**
@@ -40,4 +42,5 @@ export {
   DocxParser,
   PptxParser,
   PdfParser,
+  ImageParser,
 };

@@ -1,5 +1,6 @@
 import { createRequire } from 'module';
 import { BaseParser } from './baseParser.js';
+import { recognizeImage, MIN_TEXT_CHARS_FOR_NON_SCANNED } from '../services/ocrService.js';
 
 const require = createRequire(import.meta.url);
 const rawPdfParse = require('pdf-parse');
@@ -94,6 +95,27 @@ export class PdfParser extends BaseParser {
       throw new Error('PDF_PARSER_ERROR: Unsupported or unresolvable pdf-parse export structure');
     }
 
+    // 掃描版 PDF 判斷：可擷取文字總量過少 (< 50 字元) 則改走 OCR
+    let ocrUsed = false;
+    const extractedChars = sections.reduce((n, s) => n + s.text.replace(/\s/g, '').length, 0);
+    if (extractedChars < MIN_TEXT_CHARS_FOR_NON_SCANNED && typeof rawPdfParse.PDFParse === 'function') {
+      let ocrResult = { sections: [], pageCount: 0 };
+      try {
+        ocrResult = await this.ocrPages(buffer, context);
+      } catch (ocrErr) {
+        // OCR 失敗時：若已有少量原生文字則保留，否則向上拋出
+        if (sections.length === 0) throw ocrErr;
+        console.warn(`[PDF OCR Fallback Skipped] ${ocrErr.message}`);
+      }
+      if (ocrResult.sections.length > 0) {
+        ocrUsed = true;
+        sections.length = 0;
+        sections.push(...ocrResult.sections);
+        fullText = ocrResult.sections.map(s => s.text).join('\n\n');
+        pageCount = pageCount || ocrResult.pageCount;
+      }
+    }
+
     // 若未依頁面切分出 section 但存在 fullText，兜底為第 1 頁 section
     if (sections.length === 0 && fullText.trim().length > 0) {
       sections.push({
@@ -113,8 +135,50 @@ export class PdfParser extends BaseParser {
       sections,
       metadata: {
         pageCount,
+        ocrUsed,
         info: metadataInfo,
       }
     };
+  }
+
+  /**
+   * 將 PDF 逐頁轉為圖片並進行 OCR (最多 MAX_OCR_PAGES 頁)
+   */
+  async ocrPages(buffer, context = {}) {
+    const MAX_OCR_PAGES = 30;
+    const sections = [];
+    const parserInstance = new rawPdfParse.PDFParse({ data: buffer });
+    let pageCount = 0;
+    try {
+      const shot = await parserInstance.getScreenshot({
+        scale: 2,
+        imageBuffer: true,
+        imageDataUrl: false,
+      });
+      const pages = shot.pages || [];
+      pageCount = shot.total || pages.length;
+      const target = pages.slice(0, MAX_OCR_PAGES);
+
+      for (let i = 0; i < target.length; i++) {
+        const page = target[i];
+        const { text } = await recognizeImage(Buffer.from(page.data));
+        if (typeof context.onProgress === 'function') {
+          context.onProgress({ current: i + 1, total: target.length, stage: 'ocr' });
+        }
+        if (!text) continue;
+        sections.push({
+          text,
+          sourceLocation: {
+            type: 'pdf',
+            pageNumber: page.pageNumber || i + 1,
+            bbox: [0, 0, 595.28, 841.89],
+            ocr: true,
+          },
+        });
+      }
+    } finally {
+      await parserInstance.destroy().catch(() => {});
+    }
+    return { sections, pageCount };
   }
 }

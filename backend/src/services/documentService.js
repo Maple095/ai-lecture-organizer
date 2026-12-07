@@ -297,6 +297,7 @@ export async function listDocuments({
   const dataSql = `
     SELECT id, user_id, course_id, original_filename, file_size, mime_type,
            file_extension, checksum_sha256, status, error_message, tags,
+           page_count, ocr_used, processing_progress,
            (SELECT name FROM courses WHERE id = documents.course_id AND user_id = documents.user_id) AS course_name,
            (SELECT color FROM courses WHERE id = documents.course_id AND user_id = documents.user_id) AS course_color,
            created_at, updated_at

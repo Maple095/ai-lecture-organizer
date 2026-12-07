@@ -33,7 +33,7 @@ export async function processDocument(documentId) {
 
     // 更新為 processing
     await client.query(
-      `UPDATE documents SET status = 'processing', processing_started_at = NOW(), error_message = NULL, updated_at = NOW() WHERE id = $1;`,
+      `UPDATE documents SET status = 'processing', processing_started_at = NOW(), processing_progress = 0, error_message = NULL, updated_at = NOW() WHERE id = $1;`,
       [documentId]
     );
     await client.query('COMMIT');
@@ -57,7 +57,14 @@ export async function processDocument(documentId) {
       documentId: doc.id,
       userId: doc.user_id,
       filename: doc.original_filename,
+      onProgress: ({ current, total }) => {
+        const pct = total > 0 ? Math.min(95, Math.round((current / total) * 95)) : 0;
+        query('UPDATE documents SET processing_progress = $1 WHERE id = $2;', [pct, doc.id]).catch(() => {});
+      },
     });
+
+    const pageCount = parseResult.metadata?.pageCount ?? parseResult.metadata?.slideCount ?? null;
+    const ocrUsed = Boolean(parseResult.metadata?.ocrUsed);
 
     // 5. 文字標準化與 Chunking 切分 (保留 Source Location)
     const chunks = splitIntoChunks(parseResult.sections, {
@@ -99,6 +106,9 @@ export async function processDocument(documentId) {
           parser_version = $2,
           chunking_version = 1,
           error_message = NULL,
+          page_count = $4,
+          ocr_used = $5,
+          processing_progress = 100,
           updated_at = NOW()
       WHERE id = $3 AND status = 'processing';
     `;
@@ -106,6 +116,8 @@ export async function processDocument(documentId) {
       parseResult.parserType,
       parseResult.parserVersion,
       doc.id,
+      pageCount,
+      ocrUsed,
     ]);
 
     if (updateRes.rowCount !== 1) {
@@ -118,6 +130,8 @@ export async function processDocument(documentId) {
       success: true,
       chunkCount: chunks.length,
       parserType: parseResult.parserType,
+      pageCount,
+      ocrUsed,
     };
   } catch (err) {
     try {

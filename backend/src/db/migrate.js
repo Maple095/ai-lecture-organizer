@@ -173,6 +173,11 @@ CREATE INDEX IF NOT EXISTS "idx_password_reset_tokens_hash" ON "password_reset_t
 ALTER TABLE "courses" ADD COLUMN IF NOT EXISTS "color" varchar(20) NOT NULL DEFAULT '#2563eb';
 ALTER TABLE "documents" ADD COLUMN IF NOT EXISTS "tags" text[] NOT NULL DEFAULT '{}';
 CREATE INDEX IF NOT EXISTS "idx_documents_tags" ON "documents" USING GIN("tags");
+
+-- Phase 2 模組 3 冪等欄位擴充：頁數、OCR 使用標記與解析進度
+ALTER TABLE "documents" ADD COLUMN IF NOT EXISTS "page_count" integer;
+ALTER TABLE "documents" ADD COLUMN IF NOT EXISTS "ocr_used" boolean NOT NULL DEFAULT false;
+ALTER TABLE "documents" ADD COLUMN IF NOT EXISTS "processing_progress" integer NOT NULL DEFAULT 0;
 `;
 
 export async function runMigration() {

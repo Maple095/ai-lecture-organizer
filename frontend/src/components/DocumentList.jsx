@@ -64,6 +64,27 @@ export default function DocumentList({
     loadDocuments();
   }, [loadDocuments, refreshTrigger]);
 
+  // 有文件解析中 (pending/processing) 時每 3 秒靜默更新進度
+  const hasActive = documents.some(d => d.status === 'pending' || d.status === 'processing');
+  useEffect(() => {
+    if (!hasActive) return undefined;
+    const timer = setInterval(async () => {
+      try {
+        const [sortBy, sortOrder] = sortOption.split(':');
+        const params = new URLSearchParams({ page: '1', limit: '50', sortBy, sortOrder });
+        if (selectedCourseId && selectedCourseId !== 'all') params.set('courseId', selectedCourseId);
+        if (appliedKeyword.trim()) params.set('keyword', appliedKeyword.trim());
+        if (selectedTag.trim()) params.set('tag', selectedTag.trim());
+        const res = await apiFetch(`/api/documents?${params.toString()}`);
+        const json = await res.json();
+        if (res.ok && json.success) setDocuments(json.data.items || []);
+      } catch {
+        // ignore polling errors
+      }
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [hasActive, selectedCourseId, appliedKeyword, selectedTag, sortOption]);
+
   function handleSearchSubmit(e) {
     e.preventDefault();
     setAppliedKeyword(keyword);
@@ -133,12 +154,12 @@ export default function DocumentList({
     new Set(documents.flatMap(doc => (Array.isArray(doc.tags) ? doc.tags : [])))
   );
 
-  function getStatusBadge(status) {
+  function getStatusBadge(status, progress) {
     switch (status) {
       case 'completed':
         return <span style={{ backgroundColor: '#dcfce7', color: '#15803d', padding: '0.2rem 0.5rem', borderRadius: '4px', fontSize: '0.75rem', fontWeight: 600 }}>已就緒</span>;
       case 'processing':
-        return <span style={{ backgroundColor: '#fef3c7', color: '#b45309', padding: '0.2rem 0.5rem', borderRadius: '4px', fontSize: '0.75rem', fontWeight: 600 }}>解析中</span>;
+        return <span style={{ backgroundColor: '#fef3c7', color: '#b45309', padding: '0.2rem 0.5rem', borderRadius: '4px', fontSize: '0.75rem', fontWeight: 600 }}>解析中{typeof progress === 'number' && progress > 0 ? ` ${progress}%` : ''}</span>;
       case 'failed':
         return <span style={{ backgroundColor: '#fee2e2', color: '#b91c1c', padding: '0.2rem 0.5rem', borderRadius: '4px', fontSize: '0.75rem', fontWeight: 600 }}>解析失敗</span>;
       case 'cancelled':
@@ -285,6 +306,16 @@ export default function DocumentList({
                           }} />
                           {doc.course_name || '未分類'}
                         </span>
+                        {doc.page_count ? (
+                          <span style={{ fontSize: '0.72rem', padding: '0.1rem 0.45rem', borderRadius: '9999px', backgroundColor: '#f1f5f9', color: '#334155' }}>
+                            {doc.page_count} {doc.file_extension === '.pptx' ? '張投影片' : '頁'}
+                          </span>
+                        ) : null}
+                        {doc.ocr_used ? (
+                          <span style={{ fontSize: '0.72rem', padding: '0.1rem 0.45rem', borderRadius: '9999px', backgroundColor: '#fef3c7', color: '#b45309' }} title="此文件為掃描/圖片，已使用 OCR 辨識文字">
+                            OCR
+                          </span>
+                        ) : null}
                         {Array.isArray(doc.tags) && doc.tags.map((tag) => (
                           <button
                             key={tag}
@@ -313,7 +344,7 @@ export default function DocumentList({
                       {(doc.file_size / 1024).toFixed(1)} KB
                     </td>
                     <td style={{ padding: '0.75rem 0.5rem' }}>
-                      {getStatusBadge(doc.status)}
+                      {getStatusBadge(doc.status, doc.processing_progress)}
                     </td>
                     <td style={{ padding: '0.75rem 0.5rem', color: 'var(--text-muted)', fontSize: '0.8rem' }}>
                       {new Date(doc.created_at).toLocaleString('zh-TW', { hour12: false })}

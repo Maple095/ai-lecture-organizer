@@ -11,6 +11,7 @@ import {
   PptxParser,
   PdfParser,
 } from '../src/parsers/index.js';
+import { setOcrRecognizer } from '../src/services/ocrService.js';
 
 describe('Step 4: Multi-format Parser Adapter Tests', () => {
   describe('1. Parser Registry & Dispatcher Tests', () => {
@@ -123,10 +124,13 @@ describe('Step 4: Multi-format Parser Adapter Tests', () => {
   describe('7. PdfParser Tests', () => {
     test('should parse PDF buffer and extract text with pageNumber', async () => {
       const parser = new PdfParser();
+      // 此測試 PDF 原生文字少於 50 字元會觸發 OCR 回退；以空結果 mock 避免啟動真實 OCR，並驗證保留原生文字
+      setOcrRecognizer(async () => ({ text: '', confidence: 0 }));
       const stream = 'BT /F1 12 Tf 72 712 Td (Cloud Distributed Architecture) Tj ET';
       const pdf = '%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/MediaBox[0 0 612 792]/Parent 2 0 R/Resources<</Font<</F1<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>>>/Contents 4 0 R>>endobj\n4 0 obj<</Length ' + stream.length + '>>stream\n' + stream + '\nendstream\nendobj\nxref\n0 5\n0000000000 65535 f\n0000000010 00000 n\n0000000060 00000 n\n0000000117 00000 n\n0000000280 00000 n\ntrailer<</Size 5/Root 1 0 R>>\nstartxref\n380\n%%EOF';
 
       const result = await parser.parse(Buffer.from(pdf));
+      setOcrRecognizer(null);
       expect(result.parserType).toBe('pdf_parser');
       expect(result.fullText).toContain('Cloud Distributed Architecture');
       expect(result.sections.length).toBeGreaterThan(0);
