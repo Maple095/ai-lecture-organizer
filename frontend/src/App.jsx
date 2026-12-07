@@ -8,10 +8,11 @@ import DocumentUpload from './components/DocumentUpload';
 import DocumentList from './components/DocumentList';
 import SearchPanel from './components/SearchPanel';
 import AiChatPanel from './components/AiChatPanel';
+import StudyToolsPanel from './components/StudyToolsPanel';
 
 function MainDashboard() {
   const { user } = useAuth();
-  const [activeTab, setActiveTab] = useState('documents'); // 'documents' | 'search' | 'chat'
+  const [activeTab, setActiveTab] = useState('documents'); // 'documents' | 'search' | 'chat' | 'study'
   const [refreshTrigger, setRefreshTrigger] = useState(0);
   const [courses, setCourses] = useState([]);
   const [selectedCourseId, setSelectedCourseId] = useState('all');
@@ -154,6 +155,28 @@ function MainDashboard() {
               >
                 <span>🤖</span> AI 智慧問答 (RAG)
               </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('study')}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  borderBottom: activeTab === 'study' ? '3px solid var(--primary)' : '3px solid transparent',
+                  borderRadius: 0,
+                  padding: '0.6rem 1.2rem',
+                  fontSize: '0.95rem',
+                  fontWeight: activeTab === 'study' ? 700 : 500,
+                  color: activeTab === 'study' ? 'var(--primary)' : 'var(--text-muted)',
+                  cursor: 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '0.4rem',
+                  transition: 'all 0.15s ease'
+                }}
+              >
+                <span>📝</span> 學習筆記與隨堂測驗
+              </button>
             </div>
 
             {/* 分頁內容 */}
@@ -188,6 +211,12 @@ function MainDashboard() {
             {activeTab === 'chat' && (
               <div>
                 <AiChatPanel />
+              </div>
+            )}
+
+            {activeTab === 'study' && (
+              <div>
+                <StudyToolsPanel courses={courses} />
               </div>
             )}
           </>

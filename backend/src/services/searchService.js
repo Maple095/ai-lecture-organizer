@@ -145,8 +145,60 @@ export async function searchChunks({
   return res.rows;
 }
 
+/**
+ * 依據範圍 (單一講義、課程或全部) 依序取得代表性文字切片 (供一鍵筆記與測驗使用)
+ * @param {Object} params
+ * @param {string} params.userId
+ * @param {string} [params.courseId]
+ * @param {string} [params.documentId]
+ * @param {number} [params.limit=10]
+ * @returns {Promise<Array<Object>>}
+ */
+export async function getChunksByScope({
+  userId,
+  courseId = null,
+  documentId = null,
+  limit = 10,
+}) {
+  const l = Math.min(30, Math.max(1, parseInt(limit, 10) || 10));
+  const params = [userId];
+  let scopeFilters = '';
+
+  if (courseId) {
+    params.push(courseId);
+    scopeFilters += `\n      AND d.course_id = $${params.length}`;
+  }
+
+  if (documentId) {
+    params.push(documentId);
+    scopeFilters += `\n      AND c.document_id = $${params.length}`;
+  }
+
+  params.push(l);
+  const limitIdx = params.length;
+
+  const sql = `
+    SELECT c.id, c.document_id, c.chunk_index, c.content, c.source_location,
+           COALESCE(
+             c.page_number,
+             (c.source_location->>'pageNumber')::int,
+             (c.source_location->>'slideNumber')::int
+           ) AS page_number,
+           d.original_filename, d.file_extension, d.course_id
+    FROM document_chunks c
+    JOIN documents d ON d.id = c.document_id
+    WHERE c.user_id = $1${scopeFilters}
+    ORDER BY d.created_at DESC, c.chunk_index ASC
+    LIMIT $${limitIdx};
+  `;
+
+  const res = await query(sql, params);
+  return res.rows;
+}
+
 export const searchService = {
   tokenizeChinese2Gram,
   buildTsQueryString,
   searchChunks,
+  getChunksByScope,
 };

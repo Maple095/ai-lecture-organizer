@@ -197,3 +197,266 @@ export async function saveChatMessage({ sessionId, userId, role, content, source
   await query(`UPDATE chat_sessions SET updated_at = NOW() WHERE id = $1 AND user_id = $2;`, [sessionId, userId]);
   return res.rows[0];
 }
+
+/**
+ * 刪除特定對話 Session (多租戶隔離，關聯訊息將自動 CASCADE 刪除)
+ */
+export async function deleteChatSession({ sessionId, userId }) {
+  const res = await query(
+    'DELETE FROM chat_sessions WHERE id = $1 AND user_id = $2 RETURNING id;',
+    [sessionId, userId]
+  );
+  if (res.rowCount === 0) {
+    const err = new Error('查無此對話紀錄或無權限刪除');
+    err.code = 'SESSION_NOT_FOUND';
+    err.status = 404;
+    throw err;
+  }
+  return { id: res.rows[0].id };
+}
+
+async function resolveStudyChunks({ userId, documentId = null, courseId = null, topic = '', limit = 8 }) {
+  const cleanTopic = typeof topic === 'string' ? topic.trim() : '';
+  let chunks = [];
+  if (cleanTopic) {
+    chunks = await searchService.searchChunks({
+      userId,
+      queryStr: cleanTopic,
+      mode: 'or',
+      courseId: courseId || null,
+      documentId: documentId || null,
+      limit,
+    });
+  }
+  if (chunks.length === 0) {
+    chunks = await searchService.getChunksByScope({
+      userId,
+      courseId: courseId || null,
+      documentId: documentId || null,
+      limit,
+    });
+  }
+  return chunks;
+}
+
+function formatCitationsFromChunks(chunks) {
+  return chunks.map((c, idx) => ({
+    citationIndex: idx + 1,
+    chunkId: c.id,
+    documentId: c.document_id,
+    filename: c.original_filename,
+    fileExtension: c.file_extension || null,
+    pageNumber: c.page_number ?? c.source_location?.pageNumber ?? c.source_location?.slideNumber ?? null,
+    sourceLocation: c.source_location,
+    snippet: c.content.slice(0, 220),
+  }));
+}
+
+/**
+ * 一鍵生成結構化學習筆記並保存至 notes 資料表
+ */
+export async function generateStudyNotes({
+  userId,
+  documentId = null,
+  courseId = null,
+  topic = '',
+  apiKey = null,
+  baseUrl = null,
+  model = null,
+}) {
+  const chunks = await resolveStudyChunks({ userId, documentId, courseId, topic, limit: 8 });
+  if (chunks.length === 0) {
+    const err = new Error('目前選定的範圍內尚無已解析的講義內容，請先上傳並等待解析完成');
+    err.code = 'NO_CHUNKS_FOUND';
+    err.status = 404;
+    throw err;
+  }
+
+  const citations = formatCitationsFromChunks(chunks);
+  const contextText = chunks.map((c, idx) => {
+    const pageNum = c.page_number ?? c.source_location?.pageNumber ?? c.source_location?.slideNumber ?? null;
+    return `[來源 ${idx + 1}] ${c.original_filename}${pageNum ? ` (第 ${pageNum} 頁)` : ''}\n${c.content}`;
+  }).join('\n\n');
+
+  const provider = (apiKey && apiKey.trim())
+    ? new AiProviderAdapter({ apiKey: apiKey.trim(), baseUrl, model })
+    : aiProvider;
+
+  const systemPrompt = `你是一位頂尖的大學課程筆記整理助教。
+請「嚴格根據」提供的講義片段，整理出一份結構清晰、方便考前複習的繁體中文 Markdown 學習筆記：
+1. 使用清晰的階層標題（## 核心概念、## 重點整理、## 關鍵名詞／公式、## 複習建議）。
+2. 重要概念請用條列式或 Markdown 表格比較，數學公式請使用標準 LaTeX（$...$ 或 $$...$$）。
+3. 每個重點請標注對應來源，例如 [來源 1]。`;
+
+  const userPrompt = `${topic && topic.trim() ? `【指定主題】：${topic.trim()}\n\n` : ''}【講義內容】：\n${contextText}`;
+
+  const aiResult = await provider.generateChatCompletion({
+    messages: [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userPrompt },
+    ],
+    temperature: 0.3,
+    maxTokens: 1800,
+  });
+
+  const noteTitle = topic && topic.trim()
+    ? `${topic.trim()} - AI 學習筆記`
+    : `${chunks[0].original_filename} - AI 學習筆記`;
+
+  const insertSql = `
+    INSERT INTO notes (user_id, course_id, document_id, title, content)
+    VALUES ($1, $2, $3, $4, $5)
+    RETURNING id, user_id, course_id, document_id, title, content, created_at, updated_at;
+  `;
+  const noteRes = await query(insertSql, [
+    userId,
+    courseId || null,
+    documentId || null,
+    noteTitle.slice(0, 255),
+    aiResult.content,
+  ]);
+
+  return {
+    note: noteRes.rows[0],
+    citations,
+    model: aiResult.model,
+  };
+}
+
+/**
+ * 查詢使用者的 AI 學習筆記清單
+ */
+export async function listStudyNotes({ userId }) {
+  const sql = `
+    SELECT id, user_id, course_id, document_id, title, content, created_at, updated_at
+    FROM notes
+    WHERE user_id = $1
+    ORDER BY created_at DESC
+    LIMIT 30;
+  `;
+  const res = await query(sql, [userId]);
+  return res.rows;
+}
+
+/**
+ * 刪除指定學習筆記 (多租戶隔離)
+ */
+export async function deleteStudyNote({ noteId, userId }) {
+  const res = await query(
+    'DELETE FROM notes WHERE id = $1 AND user_id = $2 RETURNING id;',
+    [noteId, userId]
+  );
+  if (res.rowCount === 0) {
+    const err = new Error('查無此學習筆記或無權限刪除');
+    err.code = 'NOTE_NOT_FOUND';
+    err.status = 404;
+    throw err;
+  }
+  return { id: res.rows[0].id };
+}
+
+/**
+ * 解析 AI 回傳的 5 題測驗 JSON
+ */
+export function parseQuizJson(rawText) {
+  if (!rawText || typeof rawText !== 'string') {
+    throw new Error('AI_QUIZ_PARSE_ERROR: 測驗回應內容為空');
+  }
+
+  let cleaned = rawText.trim()
+    .replace(/^```json\s*/i, '')
+    .replace(/^```\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+
+  const startIdx = cleaned.indexOf('[');
+  const endIdx = cleaned.lastIndexOf(']');
+  if (startIdx !== -1 && endIdx > startIdx) {
+    cleaned = cleaned.slice(startIdx, endIdx + 1);
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(cleaned);
+  } catch (e) {
+    throw new Error(`AI_QUIZ_PARSE_ERROR: 無法解析測驗 JSON (${e.message})`);
+  }
+
+  if (!Array.isArray(parsed) || parsed.length === 0) {
+    throw new Error('AI_QUIZ_PARSE_ERROR: 測驗題目格式無效');
+  }
+
+  return parsed.slice(0, 5).map((q, idx) => {
+    const options = Array.isArray(q.options) ? q.options.slice(0, 4).map(String) : [];
+    const correctIndex = Number.isInteger(q.correctIndex) && q.correctIndex >= 0 && q.correctIndex < options.length
+      ? q.correctIndex
+      : 0;
+    return {
+      index: idx + 1,
+      question: String(q.question || `第 ${idx + 1} 題`).trim(),
+      options: options.length >= 2 ? options : ['A. 是', 'B. 否', 'C. 以上皆是', 'D. 以上皆非'],
+      correctIndex,
+      explanation: String(q.explanation || '請參閱講義相關段落。').trim(),
+    };
+  });
+}
+
+/**
+ * 依據講義內容生成 5 題互動式隨堂測驗 (單選題)
+ */
+export async function generateQuiz({
+  userId,
+  documentId = null,
+  courseId = null,
+  topic = '',
+  apiKey = null,
+  baseUrl = null,
+  model = null,
+}) {
+  const chunks = await resolveStudyChunks({ userId, documentId, courseId, topic, limit: 8 });
+  if (chunks.length === 0) {
+    const err = new Error('目前選定的範圍內尚無已解析的講義內容，請先上傳並等待解析完成');
+    err.code = 'NO_CHUNKS_FOUND';
+    err.status = 404;
+    throw err;
+  }
+
+  const citations = formatCitationsFromChunks(chunks);
+  const contextText = chunks.map((c, idx) => {
+    return `[來源 ${idx + 1}] ${c.original_filename}\n${c.content}`;
+  }).join('\n\n');
+
+  const provider = (apiKey && apiKey.trim())
+    ? new AiProviderAdapter({ apiKey: apiKey.trim(), baseUrl, model })
+    : aiProvider;
+
+  const systemPrompt = `你是一位專業的大學課程命題助教。
+請「嚴格依據」下方講義內容，設計恰好 5 題繁體中文四選一單選題。
+請只回傳純 JSON 陣列（不要任何額外文字或解說），格式如下：
+[
+  {
+    "question": "題目內容？",
+    "options": ["選項 A", "選項 B", "選項 C", "選項 D"],
+    "correctIndex": 0,
+    "explanation": "詳細解析說明為何選此答案"
+  }
+]`;
+
+  const userPrompt = `${topic && topic.trim() ? `【指定主題】：${topic.trim()}\n\n` : ''}【講義內容】：\n${contextText}`;
+
+  const aiResult = await provider.generateChatCompletion({
+    messages: [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userPrompt },
+    ],
+    temperature: 0.3,
+    maxTokens: 1800,
+  });
+
+  const questions = parseQuizJson(aiResult.content);
+  return {
+    questions,
+    citations,
+    model: aiResult.model,
+  };
+}

@@ -2,10 +2,23 @@ import React, { useState, useRef, useEffect } from 'react';
 import MarkdownRenderer from './MarkdownRenderer';
 import { apiFetch, getDocumentActionUrl } from '../utils/api';
 
+const WELCOME_MESSAGE = {
+  role: 'assistant',
+  content: '您好！我是您的講義 AI 助理。您可以向我詢問任何已上傳講義的相關問題，我會為您檢索講義內容並標註來源依據。若雲端環境尚未設定全域 API Key，可點擊右上角「⚙️ AI 設定」輸入個人金鑰。',
+  citations: [],
+  hasSufficientContext: true,
+  timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+};
+
 export default function AiChatPanel() {
   const [question, setQuestion] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
+
+  // 對話歷史 Session 狀態
+  const [sessions, setSessions] = useState([]);
+  const [activeSessionId, setActiveSessionId] = useState(null);
+  const [showHistory, setShowHistory] = useState(true);
 
   // 自訂 AI API Key 與端點設定 (記憶體 / SessionStorage 暫存，不存入資料庫)
   const [showSettings, setShowSettings] = useState(false);
@@ -16,15 +29,7 @@ export default function AiChatPanel() {
     return /^gemini-1\.5/.test(saved) ? 'gemini-2.5-flash' : saved; // gemini-1.5 已下架
   });
 
-  const [messages, setMessages] = useState([
-    {
-      role: 'assistant',
-      content: '您好！我是您的講義 AI 助理。您可以向我詢問任何已上傳講義的相關問題，我會為您檢索講義內容並標註來源依據。若雲端環境尚未設定全域 API Key，可點擊右上角「⚙️ AI 設定」輸入個人金鑰。',
-      citations: [],
-      hasSufficientContext: true,
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-    }
-  ]);
+  const [messages, setMessages] = useState([WELCOME_MESSAGE]);
   const [expandedCitation, setExpandedCitation] = useState(null);
 
   // 問答範圍限制 (全部講義 / 單一課程 / 單一講義)
@@ -35,6 +40,20 @@ export default function AiChatPanel() {
   const [documents, setDocuments] = useState([]);
 
   const chatBottomRef = useRef(null);
+
+  async function loadSessions() {
+    try {
+      const res = await apiFetch('/api/chat/sessions');
+      if (res.ok) {
+        const json = await res.json();
+        if (json.success && Array.isArray(json.data)) {
+          setSessions(json.data);
+        }
+      }
+    } catch {
+      // ignore session load errors
+    }
+  }
 
   useEffect(() => {
     async function loadScopeOptions() {
@@ -56,7 +75,50 @@ export default function AiChatPanel() {
       }
     }
     loadScopeOptions();
+    loadSessions();
   }, []);
+
+  function handleNewChat() {
+    setActiveSessionId(null);
+    setMessages([{ ...WELCOME_MESSAGE, timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }]);
+    setExpandedCitation(null);
+  }
+
+  async function handleSelectSession(sessionId) {
+    try {
+      const res = await apiFetch(`/api/chat/sessions/${sessionId}/messages`);
+      const json = await res.json();
+      if (!res.ok || !json.success) return;
+
+      setActiveSessionId(sessionId);
+      setExpandedCitation(null);
+      const loaded = (json.data || []).map((m) => ({
+        role: m.role,
+        content: m.content,
+        citations: Array.isArray(m.source_chunks) ? m.source_chunks : [],
+        hasSufficientContext: true,
+        timestamp: new Date(m.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      }));
+      setMessages(loaded.length > 0 ? loaded : [WELCOME_MESSAGE]);
+    } catch {
+      // ignore load error
+    }
+  }
+
+  async function handleDeleteSession(sessionId, e) {
+    e.stopPropagation();
+    try {
+      const res = await apiFetch(`/api/chat/sessions/${sessionId}`, { method: 'DELETE' });
+      if (res.ok) {
+        setSessions((prev) => prev.filter((s) => s.id !== sessionId));
+        if (activeSessionId === sessionId) {
+          handleNewChat();
+        }
+      }
+    } catch {
+      // ignore delete error
+    }
+  }
 
   useEffect(() => {
     chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -113,28 +175,57 @@ export default function AiChatPanel() {
     setLoading(true);
 
     try {
-      const payload = {
-        question: textToSend.trim(),
-      };
+      const trimmedQ = textToSend.trim();
+      const basePayload = {};
 
       if (scopeType === 'course' && selectedCourseId) {
-        payload.courseId = selectedCourseId;
+        basePayload.courseId = selectedCourseId;
       } else if (scopeType === 'document' && selectedDocumentId) {
-        payload.documentId = selectedDocumentId;
+        basePayload.documentId = selectedDocumentId;
       }
 
       // 若使用者有填入自訂金鑰或端點，隨請求一併傳遞 (優先採用)
       if (apiKey.trim()) {
-        payload.apiKey = apiKey.trim();
-        if (apiBaseUrl.trim()) payload.baseUrl = apiBaseUrl.trim();
-        if (modelName.trim()) payload.model = modelName.trim();
+        basePayload.apiKey = apiKey.trim();
+        if (apiBaseUrl.trim()) basePayload.baseUrl = apiBaseUrl.trim();
+        if (modelName.trim()) basePayload.model = modelName.trim();
       }
 
-      const res = await apiFetch('/api/chat/ask', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
+      // 自動建立或延續持久化對話 Session
+      let sessionId = activeSessionId;
+      if (!sessionId) {
+        const createRes = await apiFetch('/api/chat/sessions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            title: trimmedQ.slice(0, 28) + (trimmedQ.length > 28 ? '...' : ''),
+            documentId: basePayload.documentId || null,
+          }),
+        });
+        if (createRes.ok) {
+          const createJson = await createRes.json();
+          if (createJson.success && createJson.data?.id) {
+            sessionId = createJson.data.id;
+            setActiveSessionId(sessionId);
+            setSessions((prev) => [createJson.data, ...prev]);
+          }
+        }
+      }
+
+      let res;
+      if (sessionId) {
+        res = await apiFetch(`/api/chat/sessions/${sessionId}/messages`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ content: trimmedQ, ...basePayload }),
+        });
+      } else {
+        res = await apiFetch('/api/chat/ask', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ question: trimmedQ, ...basePayload }),
+        });
+      }
 
       const data = await res.json();
       if (!res.ok || !data.success) {
@@ -143,7 +234,7 @@ export default function AiChatPanel() {
 
       const assistantMessage = {
         role: 'assistant',
-        content: data.data.answer,
+        content: data.data.answer ?? data.data.message?.content ?? '',
         citations: data.data.citations || [],
         hasSufficientContext: data.data.hasSufficientContext,
         model: data.data.model,
@@ -151,6 +242,7 @@ export default function AiChatPanel() {
       };
 
       setMessages(prev => [...prev, assistantMessage]);
+      if (sessionId) loadSessions();
     } catch (err) {
       setError(err.message);
       setMessages(prev => [
@@ -198,7 +290,85 @@ export default function AiChatPanel() {
   }
 
   return (
-    <div className="card" style={{ marginBottom: '1.5rem', display: 'flex', flexDirection: 'column', height: '660px' }}>
+    <div style={{ display: 'flex', gap: '1rem', marginBottom: '1.5rem', alignItems: 'stretch' }}>
+      {/* 左側對話歷史側邊欄 */}
+      {showHistory && (
+        <div
+          className="card"
+          style={{
+            width: '220px',
+            flexShrink: 0,
+            height: '660px',
+            display: 'flex',
+            flexDirection: 'column',
+            padding: '0.85rem',
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.65rem' }}>
+            <span style={{ fontSize: '0.85rem', fontWeight: 700, color: 'var(--primary)' }}>💬 對話紀錄</span>
+            <button
+              type="button"
+              className="primary"
+              onClick={handleNewChat}
+              style={{ fontSize: '0.72rem', padding: '0.2rem 0.5rem' }}
+            >
+              + 新對話
+            </button>
+          </div>
+          <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
+            {sessions.length === 0 ? (
+              <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', textAlign: 'center', marginTop: '1.5rem' }}>
+                尚無歷史對話，發問後將自動保存
+              </div>
+            ) : (
+              sessions.map((s) => {
+                const isActive = s.id === activeSessionId;
+                return (
+                  <div
+                    key={s.id}
+                    onClick={() => handleSelectSession(s.id)}
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: '0.3rem',
+                      padding: '0.45rem 0.55rem',
+                      borderRadius: '6px',
+                      cursor: 'pointer',
+                      fontSize: '0.78rem',
+                      backgroundColor: isActive ? '#eff6ff' : '#f8fafc',
+                      border: isActive ? '1px solid #93c5fd' : '1px solid transparent',
+                      color: isActive ? 'var(--primary)' : 'var(--text-main)',
+                      fontWeight: isActive ? 600 : 400,
+                    }}
+                  >
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {s.title}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={(e) => handleDeleteSession(s.id, e)}
+                      title="刪除對話"
+                      style={{
+                        background: 'none',
+                        border: 'none',
+                        color: '#94a3b8',
+                        cursor: 'pointer',
+                        fontSize: '0.72rem',
+                        padding: '0 0.15rem',
+                      }}
+                    >
+                      ✕
+                    </button>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+      )}
+
+      <div className="card" style={{ flex: 1, display: 'flex', flexDirection: 'column', height: '660px', minWidth: 0 }}>
       {/* 標題與操作欄 */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--border-color)', paddingBottom: '0.75rem', marginBottom: '0.75rem' }}>
         <div>
@@ -210,6 +380,14 @@ export default function AiChatPanel() {
           </p>
         </div>
         <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+          <button
+            type="button"
+            className="secondary"
+            style={{ fontSize: '0.75rem', padding: '0.25rem 0.6rem' }}
+            onClick={() => setShowHistory(!showHistory)}
+          >
+            {showHistory ? '隱藏紀錄' : '對話紀錄'}
+          </button>
           <button
             type="button"
             className="secondary"
@@ -232,9 +410,9 @@ export default function AiChatPanel() {
             type="button"
             className="secondary"
             style={{ fontSize: '0.75rem', padding: '0.25rem 0.6rem' }}
-            onClick={() => setMessages([messages[0]])}
+            onClick={handleNewChat}
           >
-            清空對話
+            新對話
           </button>
         </div>
       </div>
@@ -630,6 +808,7 @@ export default function AiChatPanel() {
         >
           {loading ? '思考中...' : '發送提問'}
         </button>
+      </div>
       </div>
     </div>
   );

@@ -6,7 +6,27 @@ import {
   listChatSessions,
   getChatMessages,
   saveChatMessage,
+  deleteChatSession,
+  generateStudyNotes,
+  listStudyNotes,
+  deleteStudyNote,
+  generateQuiz,
 } from '../services/aiService.js';
+
+function handleAiError(res, err, next) {
+  if (err.status) {
+    return errorResponse(res, err.code, err.message, err.status);
+  }
+  if (err.message && err.message.startsWith('MISSING_API_KEY')) {
+    return errorResponse(
+      res,
+      'MISSING_API_KEY',
+      '尚未設定 AI API Key。請於上方「AI 設定」面板填入您的 API Key，或在伺服器設定 OPENAI_API_KEY 環境變數。',
+      400
+    );
+  }
+  return next(err);
+}
 import { successResponse, errorResponse } from '../utils/response.js';
 
 const router = Router();
@@ -98,12 +118,31 @@ router.get('/sessions/:sessionId/messages', async (req, res, next) => {
 });
 
 /**
+ * @route DELETE /api/chat/sessions/:sessionId
+ * @desc 刪除指定對話 Session
+ */
+router.delete('/sessions/:sessionId', async (req, res, next) => {
+  try {
+    const result = await deleteChatSession({
+      sessionId: req.params.sessionId,
+      userId: req.user.id,
+    });
+    return successResponse(res, result, 200, '對話紀錄已刪除');
+  } catch (err) {
+    if (err.status) {
+      return errorResponse(res, err.code, err.message, err.status);
+    }
+    next(err);
+  }
+});
+
+/**
  * @route POST /api/chat/sessions/:sessionId/messages
  * @desc 在對話中發送使用者提問，並儲存 AI 回答
  */
 router.post('/sessions/:sessionId/messages', async (req, res, next) => {
   try {
-    const { content } = req.body;
+    const { content, documentId, courseId, apiKey, baseUrl, model } = req.body;
     const sessionId = req.params.sessionId;
 
     // 1. 儲存使用者提問
@@ -118,6 +157,11 @@ router.post('/sessions/:sessionId/messages', async (req, res, next) => {
     const ragResult = await askQuestionWithRag({
       userId: req.user.id,
       question: content,
+      documentId,
+      courseId,
+      apiKey,
+      baseUrl,
+      model,
     });
 
     // 3. 儲存 AI 回覆
@@ -131,13 +175,89 @@ router.post('/sessions/:sessionId/messages', async (req, res, next) => {
 
     return successResponse(res, {
       message: aiMessage,
+      answer: ragResult.answer,
       citations: ragResult.citations,
+      hasSufficientContext: ragResult.hasSufficientContext,
+      model: ragResult.model,
     }, 201);
+  } catch (err) {
+    return handleAiError(res, err, next);
+  }
+});
+
+/**
+ * @route POST /api/chat/study-notes
+ * @desc 一鍵生成結構化學習筆記並保存至資料庫
+ */
+router.post('/study-notes', async (req, res, next) => {
+  try {
+    const { documentId, courseId, topic, apiKey, baseUrl, model } = req.body;
+    const result = await generateStudyNotes({
+      userId: req.user.id,
+      documentId,
+      courseId,
+      topic,
+      apiKey,
+      baseUrl,
+      model,
+    });
+    return successResponse(res, result, 201, '學習筆記生成完成並已保存');
+  } catch (err) {
+    return handleAiError(res, err, next);
+  }
+});
+
+/**
+ * @route GET /api/chat/study-notes
+ * @desc 取得使用者已保存的學習筆記清單
+ */
+router.get('/study-notes', async (req, res, next) => {
+  try {
+    const notes = await listStudyNotes({ userId: req.user.id });
+    return successResponse(res, { items: notes }, 200);
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * @route DELETE /api/chat/study-notes/:noteId
+ * @desc 刪除指定學習筆記
+ */
+router.delete('/study-notes/:noteId', async (req, res, next) => {
+  try {
+    const result = await deleteStudyNote({
+      noteId: req.params.noteId,
+      userId: req.user.id,
+    });
+    return successResponse(res, result, 200, '學習筆記已刪除');
   } catch (err) {
     if (err.status) {
       return errorResponse(res, err.code, err.message, err.status);
     }
     next(err);
+  }
+});
+
+/**
+ * @route POST /api/chat/quiz
+ * @desc 依據講義內容生成 5 題互動式隨堂測驗
+ */
+router.post('/quiz', async (req, res, next) => {
+  try {
+    const { documentId, courseId, topic, apiKey, baseUrl, model } = req.body;
+    const result = await generateQuiz({
+      userId: req.user.id,
+      documentId,
+      courseId,
+      topic,
+      apiKey,
+      baseUrl,
+      model,
+    });
+    return successResponse(res, result, 200);
+  } catch (err) {
+    return handleAiError(res, err, next);
   }
 });
 

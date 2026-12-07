@@ -3,7 +3,8 @@ import request from 'supertest';
 import { createApp } from '../src/app.js';
 import { AiProviderAdapter, aiProvider, resolveChatCompletionUrl, resolveGeminiModel, extractProviderErrorMessage } from '../src/ai/providerAdapter.js';
 import { searchService } from '../src/services/searchService.js';
-import { askQuestionWithRag } from '../src/services/aiService.js';
+import { askQuestionWithRag, parseQuizJson } from '../src/services/aiService.js';
+import { pool } from '../src/db/index.js';
 
 describe('Step 7: AI RAG & Provider Adapter Tests', () => {
   let app;
@@ -213,6 +214,160 @@ describe('Step 7: AI RAG & Provider Adapter Tests', () => {
         pageNumber: 12,
         fileExtension: '.pdf',
       });
+    });
+  });
+
+  describe('4. Module 5: Chat Persistence, Study Notes & 5-Question Quiz Tests', () => {
+    test('parseQuizJson should strip markdown fences and parse up to 5 questions', () => {
+      const raw = '```json\n' + JSON.stringify([
+        { question: 'Q1?', options: ['A', 'B', 'C', 'D'], correctIndex: 1, explanation: 'Because B' },
+        { question: 'Q2?', options: ['A', 'B', 'C', 'D'], correctIndex: 0, explanation: 'Because A' },
+      ]) + '\n```';
+
+      const parsed = parseQuizJson(raw);
+      expect(parsed).toHaveLength(2);
+      expect(parsed[0]).toMatchObject({
+        index: 1,
+        question: 'Q1?',
+        correctIndex: 1,
+        explanation: 'Because B',
+      });
+    });
+
+    test('DELETE /api/chat/sessions/:sessionId should enforce ownership and delete session', async () => {
+      jest.spyOn(pool, 'query').mockImplementation(async (sql, params) => {
+        if (typeof sql === 'string' && sql.includes('DELETE FROM chat_sessions')) {
+          expect(params).toEqual(['sess-1', mockUserId]);
+          return { rowCount: 1, rows: [{ id: 'sess-1' }] };
+        }
+        return { rowCount: 0, rows: [] };
+      });
+
+      const res = await request(app).delete('/api/chat/sessions/sess-1');
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.data.id).toBe('sess-1');
+    });
+
+    test('POST /api/chat/sessions/:sessionId/messages should persist user & assistant messages with citations', async () => {
+      jest.spyOn(searchService, 'searchChunks').mockResolvedValue([
+        {
+          id: 'c-sess-1',
+          document_id: 'd-sess-1',
+          chunk_index: 0,
+          content: 'TCP 三向交握包含 SYN, SYN-ACK, ACK 三步驟。',
+          page_number: 4,
+          file_extension: '.pdf',
+          source_location: { type: 'pdf', pageNumber: 4 },
+          original_filename: 'Network.pdf',
+        },
+      ]);
+      jest.spyOn(aiProvider, 'generateChatCompletion').mockResolvedValue({
+        content: 'TCP 三向交握由 SYN、SYN-ACK 與 ACK 組成 [來源 1]。',
+        usage: {},
+        model: 'gpt-4o-mini',
+      });
+      jest.spyOn(pool, 'query').mockImplementation(async (sql) => {
+        if (typeof sql === 'string' && sql.includes('FROM chat_sessions WHERE id = $1')) {
+          return { rowCount: 1, rows: [{ id: 'sess-1' }] };
+        }
+        if (typeof sql === 'string' && sql.includes('INSERT INTO chat_messages')) {
+          return {
+            rowCount: 1,
+            rows: [{ id: 'msg-1', session_id: 'sess-1', role: 'assistant', content: 'TCP 三向交握由 SYN、SYN-ACK 與 ACK 組成 [來源 1]。' }],
+          };
+        }
+        return { rowCount: 1, rows: [] };
+      });
+
+      const res = await request(app)
+        .post('/api/chat/sessions/sess-1/messages')
+        .send({ content: '什麼是 TCP 三向交握？', documentId: 'd-sess-1' });
+
+      expect(res.status).toBe(201);
+      expect(res.body.success).toBe(true);
+      expect(res.body.data.answer).toContain('TCP 三向交握');
+      expect(res.body.data.citations).toHaveLength(1);
+    });
+
+    test('POST /api/chat/study-notes should generate and persist Markdown study notes', async () => {
+      jest.spyOn(searchService, 'getChunksByScope').mockResolvedValue([
+        {
+          id: 'c-note-1',
+          document_id: 'd-note-1',
+          chunk_index: 0,
+          content: '快速排序法平均時間複雜度為 O(n log n)。',
+          page_number: 8,
+          file_extension: '.pdf',
+          source_location: { type: 'pdf', pageNumber: 8 },
+          original_filename: 'Algorithms.pdf',
+        },
+      ]);
+      jest.spyOn(aiProvider, 'generateChatCompletion').mockResolvedValue({
+        content: '## 核心概念\n- 快速排序法平均時間複雜度為 $O(n \\log n)$ [來源 1]。',
+        usage: {},
+        model: 'gpt-4o-mini',
+      });
+      jest.spyOn(pool, 'query').mockImplementation(async (sql) => {
+        if (typeof sql === 'string' && sql.includes('INSERT INTO notes')) {
+          return {
+            rowCount: 1,
+            rows: [{
+              id: 'note-1',
+              user_id: mockUserId,
+              title: 'Algorithms.pdf - AI 學習筆記',
+              content: '## 核心概念\n- 快速排序法平均時間複雜度為 $O(n \\log n)$ [來源 1]。',
+            }],
+          };
+        }
+        return { rowCount: 0, rows: [] };
+      });
+
+      const res = await request(app)
+        .post('/api/chat/study-notes')
+        .send({ documentId: 'd-note-1' });
+
+      expect(res.status).toBe(201);
+      expect(res.body.success).toBe(true);
+      expect(res.body.data.note.title).toContain('AI 學習筆記');
+      expect(res.body.data.citations).toHaveLength(1);
+    });
+
+    test('POST /api/chat/quiz should generate 5 interactive multiple-choice questions', async () => {
+      jest.spyOn(searchService, 'getChunksByScope').mockResolvedValue([
+        {
+          id: 'c-quiz-1',
+          document_id: 'd-quiz-1',
+          chunk_index: 0,
+          content: 'HTTP 是無狀態協定，預設使用 TCP 80 埠。',
+          page_number: 2,
+          file_extension: '.pdf',
+          source_location: { type: 'pdf', pageNumber: 2 },
+          original_filename: 'Web.pdf',
+        },
+      ]);
+
+      const fiveQuestions = Array.from({ length: 5 }, (_, i) => ({
+        question: `問題 ${i + 1}？`,
+        options: ['選項 A', '選項 B', '選項 C', '選項 D'],
+        correctIndex: i % 4,
+        explanation: `解析 ${i + 1}`,
+      }));
+
+      jest.spyOn(aiProvider, 'generateChatCompletion').mockResolvedValue({
+        content: JSON.stringify(fiveQuestions),
+        usage: {},
+        model: 'gpt-4o-mini',
+      });
+
+      const res = await request(app)
+        .post('/api/chat/quiz')
+        .send({ documentId: 'd-quiz-1' });
+
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.data.questions).toHaveLength(5);
+      expect(res.body.data.questions[0].options).toHaveLength(4);
     });
   });
 });
