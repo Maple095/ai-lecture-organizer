@@ -19,6 +19,15 @@ const LATEX_SYMBOL_COMMANDS = [
   'alpha', 'beta', 'gamma', 'delta', 'epsilon', 'theta', 'lambda', 'mu', 'sigma', 'pi', 'omega',
 ];
 
+export function parseTimestampToSeconds(ts) {
+  if (!ts || typeof ts !== 'string') return 0;
+  const parts = ts.trim().split(':').map((n) => parseInt(n, 10));
+  if (parts.some((n) => Number.isNaN(n))) return 0;
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  return 0;
+}
+
 function repairLatexSegment(segment) {
   let out = segment;
 
@@ -45,6 +54,12 @@ function repairLatexSegment(segment) {
   // 4. 將獨立的引用標記 [來源 N] 或 [N] 轉成內部連結，以便在 ReactMarkdown 內渲染為可點擊膠囊
   out = out.replace(/\[(來源\s*)?(\d+)\](?!\()/g, (full, _prefix, num) => `[${full.slice(1, -1)}](#citation-${num})`);
 
+  // 5. 將時間戳記 [03:25] 或 [1:02:10] 轉為可點擊藍色時間膠囊連結
+  out = out.replace(/\[((?:\d{1,2}:)?\d{1,2}:\d{2})\](?!\()/g, (_, ts) => {
+    const secs = parseTimestampToSeconds(ts);
+    return `[▶ ${ts}](#ts-${secs})`;
+  });
+
   return out;
 }
 
@@ -63,7 +78,7 @@ export function preprocessMarkdownMath(content) {
     .join('');
 }
 
-export default function MarkdownRenderer({ content, onCitationClick }) {
+export default function MarkdownRenderer({ content, onCitationClick, onTimestampClick }) {
   if (!content) return null;
 
   const processed = preprocessMarkdownMath(content);
@@ -98,6 +113,33 @@ export default function MarkdownRenderer({ content, onCitationClick }) {
                   }}
                 >
                   [{children}]
+                </button>
+              );
+            }
+            if (href && href.startsWith('#ts-')) {
+              const seconds = parseInt(href.replace('#ts-', ''), 10) || 0;
+              return (
+                <button
+                  type="button"
+                  onClick={() => onTimestampClick && onTimestampClick(seconds)}
+                  title={`跳轉至影片 ${String(children).replace('▶ ', '')} 播放`}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '0.2rem',
+                    fontWeight: 700,
+                    fontSize: '0.74rem',
+                    color: '#ffffff',
+                    backgroundColor: '#0284c7',
+                    border: '1px solid #0369a1',
+                    borderRadius: '9999px',
+                    padding: '0.08rem 0.55rem',
+                    margin: '0 0.2rem',
+                    verticalAlign: 'baseline',
+                    cursor: 'pointer',
+                  }}
+                >
+                  {children}
                 </button>
               );
             }

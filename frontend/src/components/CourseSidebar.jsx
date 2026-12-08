@@ -15,6 +15,7 @@ export default function CourseSidebar({
   selectedCourseId,
   onSelectCourse,
   onCoursesChanged,
+  onOpenVideoImport,
 }) {
   const [showForm, setShowForm] = useState(false);
   const [editingCourse, setEditingCourse] = useState(null);
@@ -125,14 +126,26 @@ export default function CourseSidebar({
         <h3 style={{ fontSize: '1rem', fontWeight: 600, color: 'var(--primary)', margin: 0 }}>
           📂 課程資料夾分類
         </h3>
-        <button
-          type="button"
-          className="secondary"
-          onClick={() => (showForm ? setShowForm(false) : openCreateForm())}
-          style={{ fontSize: '0.78rem', padding: '0.3rem 0.65rem' }}
-        >
-          {showForm ? '取消' : '+ 新增課程'}
-        </button>
+        <div style={{ display: 'flex', gap: '0.4rem' }}>
+          {onOpenVideoImport && (
+            <button
+              type="button"
+              className="secondary"
+              onClick={onOpenVideoImport}
+              style={{ fontSize: '0.78rem', padding: '0.3rem 0.65rem' }}
+            >
+              🎬 匯入影片
+            </button>
+          )}
+          <button
+            type="button"
+            className="secondary"
+            onClick={() => (showForm ? setShowForm(false) : openCreateForm())}
+            style={{ fontSize: '0.78rem', padding: '0.3rem 0.65rem' }}
+          >
+            {showForm ? '取消' : '+ 新增課程'}
+          </button>
+        </div>
       </div>
 
       {showForm && (

@@ -11,6 +11,7 @@ import SearchPanel from './components/SearchPanel';
 import AiChatPanel from './components/AiChatPanel';
 import StudyToolsPanel from './components/StudyToolsPanel';
 import AiSettingsModal, { readStoredAiSettings } from './components/AiSettingsModal';
+import VideoImportModal from './components/VideoImportModal';
 
 function MainDashboard() {
   const { user } = useAuth();
@@ -19,6 +20,8 @@ function MainDashboard() {
     typeof window !== 'undefined' ? window.innerWidth > 1024 : true
   ));
   const [aiSettingsOpen, setAiSettingsOpen] = useState(false);
+  const [libraryVideoModalOpen, setLibraryVideoModalOpen] = useState(false);
+  const [pendingVideoAction, setPendingVideoAction] = useState(null);
   const [hasCustomKey, setHasCustomKey] = useState(() => Boolean(readStoredAiSettings().apiKey));
 
   const [refreshTrigger, setRefreshTrigger] = useState(0);
@@ -112,6 +115,9 @@ function MainDashboard() {
           onOpenAiSettings={() => setAiSettingsOpen(true)}
           refreshTrigger={refreshTrigger}
           onDocumentsChanged={loadCourses}
+          courses={courses}
+          pendingVideoAction={pendingVideoAction}
+          onClearPendingVideoAction={() => setPendingVideoAction(null)}
         />
       )}
 
@@ -122,6 +128,7 @@ function MainDashboard() {
             selectedCourseId={selectedCourseId}
             onSelectCourse={setSelectedCourseId}
             onCoursesChanged={handleCoursesChanged}
+            onOpenVideoImport={() => setLibraryVideoModalOpen(true)}
           />
           <DocumentUpload
             onUploadSuccess={handleUploadSuccess}
@@ -133,10 +140,24 @@ function MainDashboard() {
             courses={courses}
             selectedCourseId={selectedCourseId}
             onDocumentsChanged={loadCourses}
+            onWatchVideo={(doc) => {
+              setPendingVideoAction({ type: 'watch', doc });
+              setActiveView('workspace');
+            }}
+            onSummarizeVideo={(doc) => {
+              setPendingVideoAction({ type: 'summarize', doc });
+              setActiveView('workspace');
+            }}
           />
           <div style={{ marginTop: '1.5rem' }}>
             <SearchPanel />
           </div>
+          <VideoImportModal
+            isOpen={libraryVideoModalOpen}
+            onClose={() => setLibraryVideoModalOpen(false)}
+            courses={courses}
+            onImportSuccess={handleUploadSuccess}
+          />
         </div>
       )}
 

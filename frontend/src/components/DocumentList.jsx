@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import VideoImportModal, { isVideoDocument } from './VideoImportModal';
 import { apiFetch, getDocumentActionUrl } from '../utils/api';
 
 export default function DocumentList({
@@ -6,10 +7,13 @@ export default function DocumentList({
   courses = [],
   selectedCourseId = 'all',
   onDocumentsChanged,
+  onWatchVideo,
+  onSummarizeVideo,
 }) {
   const [documents, setDocuments] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [videoModalOpen, setVideoModalOpen] = useState(false);
 
   // 篩選與排序狀態
   const [keyword, setKeyword] = useState('');
@@ -175,9 +179,19 @@ export default function DocumentList({
         <h3 style={{ fontSize: '1.1rem', fontWeight: 600, color: 'var(--primary)', margin: 0 }}>
           📚 我的講義與檔案列表 ({documents.length})
         </h3>
-        <button className="secondary" onClick={loadDocuments} style={{ fontSize: '0.8rem' }}>
-          重新整理
-        </button>
+        <div style={{ display: 'flex', gap: '0.45rem', alignItems: 'center' }}>
+          <button
+            type="button"
+            className="primary"
+            onClick={() => setVideoModalOpen(true)}
+            style={{ fontSize: '0.8rem' }}
+          >
+            🎬 匯入影片（YouTube / 本機影片）
+          </button>
+          <button className="secondary" onClick={loadDocuments} style={{ fontSize: '0.8rem' }}>
+            重新整理
+          </button>
+        </div>
       </div>
 
       {/* 篩選與排序工具列 */}
@@ -287,7 +301,22 @@ export default function DocumentList({
                 <React.Fragment key={doc.id}>
                   <tr style={{ borderBottom: editingDocId === doc.id ? 'none' : '1px solid var(--border-color)' }}>
                     <td style={{ padding: '0.75rem 0.5rem', fontWeight: 500 }}>
-                      <div>{doc.original_filename}</div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+                        <span>{doc.original_filename}</span>
+                        {isVideoDocument(doc) && (
+                          <span style={{
+                            fontSize: '0.7rem',
+                            fontWeight: 700,
+                            padding: '0.1rem 0.45rem',
+                            borderRadius: '9999px',
+                            backgroundColor: 'var(--primary-light)',
+                            color: 'var(--primary)',
+                            border: '1px solid var(--primary-border)',
+                          }}>
+                            🎬 影片
+                          </span>
+                        )}
+                      </div>
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem', marginTop: '0.3rem', alignItems: 'center' }}>
                         <span style={{
                           display: 'inline-flex',
@@ -387,21 +416,46 @@ export default function DocumentList({
                         </a>
                         <button
                           type="button"
-                          onClick={() => window.open(getDocumentActionUrl(doc.id, 'preview'), '_blank')}
+                          onClick={() => {
+                            if (isVideoDocument(doc) && onWatchVideo) {
+                              onWatchVideo(doc);
+                            } else {
+                              window.open(getDocumentActionUrl(doc.id, 'preview'), '_blank');
+                            }
+                          }}
                           style={{
                             fontSize: '0.75rem',
                             padding: '0.25rem 0.5rem',
-                            backgroundColor: 'var(--success-bg)',
-                            color: 'var(--success)',
-                            border: '1px solid var(--success)',
+                            backgroundColor: isVideoDocument(doc) ? 'var(--primary-light)' : 'var(--success-bg)',
+                            color: isVideoDocument(doc) ? 'var(--primary)' : 'var(--success)',
+                            border: `1px solid ${isVideoDocument(doc) ? 'var(--primary-border)' : 'var(--success)'}`,
                             borderRadius: '4px',
                             fontWeight: 500,
                             cursor: 'pointer'
                           }}
-                          title="在新分頁在線預覽此講義檔案"
+                          title={isVideoDocument(doc) ? '在線觀看影片與時間軸逐字稿' : '在新分頁在線預覽此講義檔案'}
                         >
-                          預覽
+                          {isVideoDocument(doc) ? '▶ 線上觀看' : '預覽'}
                         </button>
+                        {isVideoDocument(doc) && onSummarizeVideo && (
+                          <button
+                            type="button"
+                            onClick={() => onSummarizeVideo(doc)}
+                            style={{
+                              fontSize: '0.75rem',
+                              padding: '0.25rem 0.5rem',
+                              backgroundColor: 'var(--surface-muted)',
+                              color: 'var(--primary)',
+                              border: '1px solid var(--primary-border)',
+                              borderRadius: '4px',
+                              fontWeight: 500,
+                              cursor: 'pointer'
+                            }}
+                            title="一鍵整理此影片重點與時間戳記"
+                          >
+                            ✨ 一鍵整理影片重點
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => handleDelete(doc.id, doc.original_filename)}
@@ -483,6 +537,15 @@ export default function DocumentList({
           </table>
         </div>
       )}
+      <VideoImportModal
+        isOpen={videoModalOpen}
+        onClose={() => setVideoModalOpen(false)}
+        courses={courses}
+        onImportSuccess={() => {
+          loadDocuments();
+          if (onDocumentsChanged) onDocumentsChanged();
+        }}
+      />
     </div>
   );
 }

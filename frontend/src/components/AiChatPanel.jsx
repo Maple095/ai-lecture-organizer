@@ -3,6 +3,7 @@ import MarkdownRenderer from './MarkdownRenderer';
 import InteractiveQuizCard from './InteractiveQuizCard';
 import InteractiveFlashcard from './InteractiveFlashcard';
 import RightPreviewDrawer from './RightPreviewDrawer';
+import VideoImportModal, { isVideoDocument } from './VideoImportModal';
 import { readStoredAiSettings } from './AiSettingsModal';
 import { apiFetch } from '../utils/api';
 
@@ -42,6 +43,9 @@ export default function AiChatPanel({
   onOpenAiSettings,
   refreshTrigger = 0,
   onDocumentsChanged,
+  courses = [],
+  pendingVideoAction = null,
+  onClearPendingVideoAction,
 }) {
   const [question, setQuestion] = useState('');
   const [loading, setLoading] = useState(false);
@@ -63,6 +67,7 @@ export default function AiChatPanel({
 
   // 右側預覽抽屜、複製與存為筆記狀態
   const [previewState, setPreviewState] = useState(null);
+  const [videoModalOpen, setVideoModalOpen] = useState(false);
   const [copiedIdx, setCopiedIdx] = useState(null);
   const [savedNoteIdx, setSavedNoteIdx] = useState(null);
 
@@ -496,6 +501,7 @@ export default function AiChatPanel({
 
   function openCitationInDrawer(citation) {
     if (!citation) return;
+    const matchedDoc = documents.find((d) => d.id === citation.documentId);
     setPreviewState({
       documentId: citation.documentId,
       filename: citation.filename,
@@ -503,8 +509,80 @@ export default function AiChatPanel({
       pageNumber: citation.pageNumber,
       snippet: citation.snippet,
       sourceLocation: citation.sourceLocation,
+      youtubeVideoId: matchedDoc?.youtube_video_id || matchedDoc?.video_id,
+      externalUrl: matchedDoc?.external_url || matchedDoc?.source_url,
+      mimeType: matchedDoc?.mime_type,
+      sourceType: matchedDoc?.source_type,
+      startSeconds: citation.sourceLocation?.startSeconds ?? 0,
     });
   }
+
+  function handleTimestampJump(msg, seconds) {
+    const videoCitation = (msg?.citations || []).find((c) => {
+      const doc = documents.find((d) => d.id === c.documentId);
+      return isVideoDocument({
+        file_extension: c.fileExtension || doc?.file_extension,
+        mime_type: doc?.mime_type,
+        source_type: doc?.source_type,
+        youtube_video_id: doc?.youtube_video_id || c.sourceLocation?.videoId,
+        external_url: doc?.external_url,
+      });
+    });
+
+    const targetDoc = videoCitation
+      ? documents.find((d) => d.id === videoCitation.documentId)
+      : (previewState && isVideoDocument({
+        file_extension: previewState.fileExtension,
+        mime_type: previewState.mimeType,
+        source_type: previewState.sourceType,
+        youtube_video_id: previewState.youtubeVideoId,
+        external_url: previewState.externalUrl,
+      }) ? documents.find((d) => d.id === previewState.documentId) : null)
+      || documents.find((d) => isVideoDocument(d));
+
+    const docId = videoCitation?.documentId || targetDoc?.id || previewState?.documentId;
+    if (!docId) return;
+
+    setPreviewState({
+      documentId: docId,
+      filename: videoCitation?.filename || targetDoc?.original_filename || previewState?.filename,
+      fileExtension: videoCitation?.fileExtension || targetDoc?.file_extension || previewState?.fileExtension,
+      mimeType: targetDoc?.mime_type || previewState?.mimeType,
+      sourceType: targetDoc?.source_type || previewState?.sourceType,
+      youtubeVideoId: targetDoc?.youtube_video_id || targetDoc?.video_id || videoCitation?.sourceLocation?.videoId || previewState?.youtubeVideoId,
+      externalUrl: targetDoc?.external_url || targetDoc?.source_url || previewState?.externalUrl,
+      sourceLocation: videoCitation?.sourceLocation || previewState?.sourceLocation,
+      startSeconds: seconds,
+      seekToken: Date.now(),
+    });
+  }
+
+  function handleSummarizeVideo(doc, e) {
+    if (e) e.stopPropagation();
+    setCheckedDocIds([doc.id]);
+    setScopeMode('selected');
+    handleSend(`請為影片「${doc.original_filename}」整理詳細重點摘要，並務必附上對應的時間戳記（格式如 [03:25]）。`, 'ask');
+  }
+
+  useEffect(() => {
+    if (!pendingVideoAction) return;
+    const { type, doc } = pendingVideoAction;
+    if (type === 'watch' && doc) {
+      setPreviewState({
+        documentId: doc.id,
+        filename: doc.original_filename,
+        fileExtension: doc.file_extension,
+        mimeType: doc.mime_type,
+        sourceType: doc.source_type,
+        youtubeVideoId: doc.youtube_video_id || doc.video_id,
+        externalUrl: doc.external_url || doc.source_url,
+        startSeconds: 0,
+      });
+    } else if (type === 'summarize' && doc) {
+      handleSummarizeVideo(doc);
+    }
+    if (onClearPendingVideoAction) onClearPendingVideoAction();
+  }, [pendingVideoAction]);
 
   function handleInlineCitationClick(msgCitations, citationNumber) {
     if (!Array.isArray(msgCitations) || msgCitations.length === 0) return;
@@ -536,14 +614,25 @@ export default function AiChatPanel({
                 onChange={handleQuickUpload}
                 style={{ display: 'none' }}
               />
-              <button
-                type="button"
-                className="primary"
-                onClick={() => fileInputRef.current?.click()}
-                style={{ fontSize: '0.72rem', padding: '0.25rem 0.55rem' }}
-              >
-                + 上傳
-              </button>
+              <div style={{ display: 'flex', gap: '0.3rem' }}>
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() => setVideoModalOpen(true)}
+                  style={{ fontSize: '0.7rem', padding: '0.24rem 0.45rem' }}
+                  title="匯入 YouTube 或本機影片"
+                >
+                  🎬 影片
+                </button>
+                <button
+                  type="button"
+                  className="primary"
+                  onClick={() => fileInputRef.current?.click()}
+                  style={{ fontSize: '0.72rem', padding: '0.25rem 0.55rem' }}
+                >
+                  + 上傳
+                </button>
+              </div>
             </div>
 
             {uploadStage && (
@@ -580,6 +669,10 @@ export default function AiChatPanel({
                           documentId: doc.id,
                           filename: doc.original_filename,
                           fileExtension: doc.file_extension,
+                          mimeType: doc.mime_type,
+                          sourceType: doc.source_type,
+                          youtubeVideoId: doc.youtube_video_id || doc.video_id,
+                          externalUrl: doc.external_url || doc.source_url,
                         })}
                         style={{
                           display: 'flex',
@@ -600,7 +693,9 @@ export default function AiChatPanel({
                           title="勾選以限定 AI 檢索此講義"
                           style={{ cursor: 'pointer', flexShrink: 0 }}
                         />
-                        <span style={{ fontSize: '0.95rem', flexShrink: 0 }}>{getFileIcon(doc.file_extension)}</span>
+                        <span style={{ fontSize: '0.95rem', flexShrink: 0 }}>
+                          {isVideoDocument(doc) ? '🎬' : getFileIcon(doc.file_extension)}
+                        </span>
                         <div style={{ flex: 1, minWidth: 0 }}>
                           <div style={{
                             fontSize: '0.78rem',
@@ -612,18 +707,48 @@ export default function AiChatPanel({
                           }} title={doc.original_filename}>
                             {doc.original_filename}
                           </div>
-                          <span style={{
-                            display: 'inline-block',
-                            marginTop: '0.12rem',
-                            fontSize: '0.66rem',
-                            fontWeight: 600,
-                            padding: '0.05rem 0.35rem',
-                            borderRadius: '4px',
-                            backgroundColor: badge.bg,
-                            color: badge.color,
-                          }}>
-                            {badge.text}
-                          </span>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.25rem', marginTop: '0.12rem', alignItems: 'center' }}>
+                            {isVideoDocument(doc) && (
+                              <span style={{
+                                fontSize: '0.64rem',
+                                fontWeight: 700,
+                                padding: '0.05rem 0.35rem',
+                                borderRadius: '4px',
+                                backgroundColor: 'var(--primary-light)',
+                                color: 'var(--primary)',
+                              }}>
+                                🎬 影片
+                              </span>
+                            )}
+                            <span style={{
+                              display: 'inline-block',
+                              fontSize: '0.66rem',
+                              fontWeight: 600,
+                              padding: '0.05rem 0.35rem',
+                              borderRadius: '4px',
+                              backgroundColor: badge.bg,
+                              color: badge.color,
+                            }}>
+                              {badge.text}
+                            </span>
+                            {isVideoDocument(doc) && (
+                              <button
+                                type="button"
+                                onClick={(e) => handleSummarizeVideo(doc, e)}
+                                title="一鍵整理影片重點"
+                                style={{
+                                  fontSize: '0.64rem',
+                                  padding: '0.05rem 0.35rem',
+                                  borderRadius: '4px',
+                                  backgroundColor: 'var(--surface-muted)',
+                                  border: '1px solid var(--border-color)',
+                                  color: 'var(--primary)',
+                                }}
+                              >
+                                ✨ 重點
+                              </button>
+                            )}
+                          </div>
                         </div>
                         <button
                           type="button"
@@ -868,6 +993,7 @@ export default function AiChatPanel({
                           <MarkdownRenderer
                             content={msg.content || (loading ? '正在組織回答...' : '')}
                             onCitationClick={(num) => handleInlineCitationClick(msg.citations, num)}
+                            onTimestampClick={(sec) => handleTimestampJump(msg, sec)}
                           />
                         )}
 
@@ -1082,10 +1208,20 @@ export default function AiChatPanel({
         </div>
       </section>
 
-      {/* 右側抽屜面板：按需展開預覽講義 / 對照引用原文 */}
+      {/* 右側抽屜面板：按需展開預覽講義 / 線上觀看影片 */}
       <RightPreviewDrawer
         previewState={previewState}
         onClose={() => setPreviewState(null)}
+      />
+
+      <VideoImportModal
+        isOpen={videoModalOpen}
+        onClose={() => setVideoModalOpen(false)}
+        courses={courses}
+        onImportSuccess={() => {
+          loadDocuments();
+          if (onDocumentsChanged) onDocumentsChanged();
+        }}
       />
     </div>
   );
