@@ -37,8 +37,8 @@ export const config = {
   },
   
   ai: {
-    apiKey: process.env.OPENAI_API_KEY || '',
-    baseUrl: process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1',
-    model: process.env.OPENAI_MODEL || 'gpt-4o-mini',
+    apiKey: process.env.DEFAULT_AI_API_KEY || process.env.OPENAI_API_KEY || '',
+    baseUrl: process.env.DEFAULT_AI_BASE_URL || process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1',
+    model: process.env.DEFAULT_AI_MODEL || process.env.OPENAI_MODEL || 'gpt-4o-mini',
   }
 };

@@ -1,7 +1,38 @@
 import { v4 as uuidv4 } from 'uuid';
 import { query } from '../db/index.js';
+import { config } from '../config/index.js';
 import { searchService } from './searchService.js';
 import { aiProvider, AiProviderAdapter } from '../ai/providerAdapter.js';
+
+/**
+ * 動態決定 AI Provider 實例：
+ * 1. 前端傳入自訂 apiKey 時優先採用
+ * 2. 否則回退伺服器預設環境變數 (DEFAULT_AI_* -> OPENAI_* -> config.ai)
+ */
+export function resolveAiProvider({ apiKey = null, baseUrl = null, model = null } = {}) {
+  const customKey = typeof apiKey === 'string' ? apiKey.trim() : '';
+  if (customKey) {
+    return new AiProviderAdapter({
+      apiKey: customKey,
+      baseUrl: (typeof baseUrl === 'string' && baseUrl.trim()) || process.env.DEFAULT_AI_BASE_URL || process.env.OPENAI_BASE_URL || config.ai.baseUrl,
+      model: (typeof model === 'string' && model.trim()) || process.env.DEFAULT_AI_MODEL || process.env.OPENAI_MODEL || config.ai.model,
+    });
+  }
+
+  const envApiKey = (process.env.DEFAULT_AI_API_KEY || process.env.OPENAI_API_KEY || config.ai.apiKey || '').trim();
+  const envBaseUrl = (process.env.DEFAULT_AI_BASE_URL || process.env.OPENAI_BASE_URL || config.ai.baseUrl || '').trim();
+  const envModel = (process.env.DEFAULT_AI_MODEL || process.env.OPENAI_MODEL || config.ai.model || '').trim();
+
+  if (envApiKey) {
+    return new AiProviderAdapter({
+      apiKey: envApiKey,
+      baseUrl: (typeof baseUrl === 'string' && baseUrl.trim()) || envBaseUrl,
+      model: (typeof model === 'string' && model.trim()) || envModel,
+    });
+  }
+
+  return aiProvider;
+}
 
 /**
  * 執行基於檢索內容的 RAG 智慧問答
@@ -101,9 +132,7 @@ ${contextText}
 ${question}`;
 
   // 4. 動態決定 AI Provider 實例 (優先採用前端使用者傳入之自訂金鑰，未提供則回退伺服器預設 aiProvider)
-  const provider = (apiKey && apiKey.trim())
-    ? new AiProviderAdapter({ apiKey: apiKey.trim(), baseUrl, model })
-    : aiProvider;
+  const provider = resolveAiProvider({ apiKey, baseUrl, model });
 
   console.log(`[RAG Service] Invoking AI completion for question "${question.slice(0, 40)}...", retrieved ${chunks.length} chunks`);
 
@@ -294,9 +323,7 @@ export async function generateStudyNotes({
     return `[來源 ${idx + 1}] ${c.original_filename}${pageNum ? ` (第 ${pageNum} 頁)` : ''}\n${c.content}`;
   }).join('\n\n');
 
-  const provider = (apiKey && apiKey.trim())
-    ? new AiProviderAdapter({ apiKey: apiKey.trim(), baseUrl, model })
-    : aiProvider;
+  const provider = resolveAiProvider({ apiKey, baseUrl, model });
 
   const systemPrompt = `你是一位頂尖的大學課程筆記整理助教。
 請「嚴格根據」提供的講義片段，整理出一份結構清晰、方便考前複習的繁體中文 Markdown 學習筆記：
@@ -443,9 +470,7 @@ export async function generateQuiz({
     return `[來源 ${idx + 1}] ${c.original_filename}\n${c.content}`;
   }).join('\n\n');
 
-  const provider = (apiKey && apiKey.trim())
-    ? new AiProviderAdapter({ apiKey: apiKey.trim(), baseUrl, model })
-    : aiProvider;
+  const provider = resolveAiProvider({ apiKey, baseUrl, model });
 
   const systemPrompt = `你是一位專業的大學課程命題助教。
 請「嚴格依據」下方講義內容，設計恰好 5 題繁體中文四選一單選題。

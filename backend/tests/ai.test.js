@@ -3,7 +3,7 @@ import request from 'supertest';
 import { createApp } from '../src/app.js';
 import { AiProviderAdapter, aiProvider, resolveChatCompletionUrl, resolveGeminiModel, extractProviderErrorMessage } from '../src/ai/providerAdapter.js';
 import { searchService } from '../src/services/searchService.js';
-import { askQuestionWithRag, parseQuizJson } from '../src/services/aiService.js';
+import { askQuestionWithRag, parseQuizJson, resolveAiProvider } from '../src/services/aiService.js';
 import { pool } from '../src/db/index.js';
 
 describe('Step 7: AI RAG & Provider Adapter Tests', () => {
@@ -416,6 +416,39 @@ describe('Step 7: AI RAG & Provider Adapter Tests', () => {
       expect(res.body.success).toBe(true);
       expect(res.body.data.questions).toHaveLength(5);
       expect(res.body.data.questions[0].options).toHaveLength(4);
+    });
+
+    test('resolveAiProvider should fallback to DEFAULT_AI_* env vars when frontend apiKey is omitted', () => {
+      const prevKey = process.env.DEFAULT_AI_API_KEY;
+      const prevBase = process.env.DEFAULT_AI_BASE_URL;
+      const prevModel = process.env.DEFAULT_AI_MODEL;
+
+      try {
+        process.env.DEFAULT_AI_API_KEY = 'gsk-default-server-key';
+        process.env.DEFAULT_AI_BASE_URL = 'https://api.groq.com/openai/v1';
+        process.env.DEFAULT_AI_MODEL = 'openai/gpt-oss-120b';
+
+        const fallbackProvider = resolveAiProvider({ apiKey: '' });
+        expect(fallbackProvider.apiKey).toBe('gsk-default-server-key');
+        expect(fallbackProvider.baseUrl).toBe('https://api.groq.com/openai/v1');
+        expect(fallbackProvider.model).toBe('openai/gpt-oss-120b');
+
+        const customProvider = resolveAiProvider({
+          apiKey: 'AIza-custom-user-key',
+          baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai/',
+          model: 'gemini-2.5-flash',
+        });
+        expect(customProvider.apiKey).toBe('AIza-custom-user-key');
+        expect(customProvider.baseUrl).toBe('https://generativelanguage.googleapis.com/v1beta/openai/');
+        expect(customProvider.model).toBe('gemini-2.5-flash');
+      } finally {
+        if (prevKey === undefined) delete process.env.DEFAULT_AI_API_KEY;
+        else process.env.DEFAULT_AI_API_KEY = prevKey;
+        if (prevBase === undefined) delete process.env.DEFAULT_AI_BASE_URL;
+        else process.env.DEFAULT_AI_BASE_URL = prevBase;
+        if (prevModel === undefined) delete process.env.DEFAULT_AI_MODEL;
+        else process.env.DEFAULT_AI_MODEL = prevModel;
+      }
     });
   });
 });

@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import MarkdownRenderer from './MarkdownRenderer';
+import { readStoredAiSettings } from './AiSettingsModal';
 import { apiFetch } from '../utils/api';
 
 export default function StudyToolsPanel({ courses = [] }) {
@@ -49,13 +50,11 @@ export default function StudyToolsPanel({ courses = [] }) {
     if (scopeType === 'document' && selectedDocumentId) payload.documentId = selectedDocumentId;
     if (topic.trim()) payload.topic = topic.trim();
 
-    const apiKey = sessionStorage.getItem('custom_ai_api_key') || '';
-    const baseUrl = sessionStorage.getItem('custom_ai_base_url') || '';
-    const model = sessionStorage.getItem('custom_ai_model') || '';
-    if (apiKey.trim()) {
-      payload.apiKey = apiKey.trim();
-      if (baseUrl.trim()) payload.baseUrl = baseUrl.trim();
-      if (model.trim()) payload.model = /^gemini-1\.5/.test(model.trim()) ? 'gemini-2.5-flash' : model.trim();
+    const aiSettings = readStoredAiSettings();
+    if (aiSettings.apiKey) {
+      payload.apiKey = aiSettings.apiKey;
+      if (aiSettings.baseUrl) payload.baseUrl = aiSettings.baseUrl;
+      if (aiSettings.model) payload.model = aiSettings.model;
     }
     return payload;
   }

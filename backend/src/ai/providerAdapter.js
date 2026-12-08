@@ -80,7 +80,7 @@ export class AiProviderAdapter {
    */
   async generateChatCompletion({ messages, temperature = 0.2, maxTokens = 1500 }) {
     if (!this.apiKey) {
-      throw new Error('MISSING_API_KEY: 未設定 OPENAI_API_KEY 環境變數或未提供自訂 API Key');
+      throw new Error('MISSING_API_KEY: 未設定 DEFAULT_AI_API_KEY / OPENAI_API_KEY 環境變數，且未於前端提供自訂 API Key');
     }
 
     const endpoint = resolveChatCompletionUrl(this.baseUrl);

@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { apiFetch } from '../utils/api';
 
+export const AI_CONFIG_STORAGE_KEY = 'ai_lecture_organizer_ai_config';
+
 const PROVIDER_PRESETS = {
   gemini: {
     label: 'Google Gemini',
@@ -33,6 +35,23 @@ const PROVIDER_PRESETS = {
 };
 
 export function readStoredAiSettings() {
+  try {
+    const raw = localStorage.getItem(AI_CONFIG_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      const rawModel = typeof parsed.model === 'string' ? parsed.model : 'gpt-4o-mini';
+      return {
+        provider: parsed.provider || 'custom',
+        apiKey: (parsed.apiKey || '').trim(),
+        baseUrl: (parsed.baseUrl || '').trim(),
+        model: (/^gemini-1\.5/.test(rawModel) ? 'gemini-2.5-flash' : rawModel).trim() || 'gpt-4o-mini',
+      };
+    }
+  } catch {
+    // ignore malformed localStorage
+  }
+
+  // 向下相容舊版 sessionStorage
   const savedModel = sessionStorage.getItem('custom_ai_model') || 'gpt-4o-mini';
   return {
     provider: sessionStorage.getItem('custom_ai_provider') || 'custom',
@@ -42,11 +61,32 @@ export function readStoredAiSettings() {
   };
 }
 
+export function saveStoredAiSettings({ provider = 'custom', baseUrl = '', apiKey = '', model = 'gpt-4o-mini' }) {
+  const normalized = {
+    provider,
+    baseUrl: (baseUrl || '').trim(),
+    apiKey: (apiKey || '').trim(),
+    model: (model || '').trim() || 'gpt-4o-mini',
+  };
+  localStorage.setItem(AI_CONFIG_STORAGE_KEY, JSON.stringify(normalized));
+  return normalized;
+}
+
+export function clearStoredAiSettings() {
+  localStorage.removeItem(AI_CONFIG_STORAGE_KEY);
+  sessionStorage.removeItem('custom_ai_provider');
+  sessionStorage.removeItem('custom_ai_api_key');
+  sessionStorage.removeItem('custom_ai_base_url');
+  sessionStorage.removeItem('custom_ai_model');
+}
+
 export default function AiSettingsModal({ isOpen, onClose, onSaved }) {
   const [provider, setProvider] = useState('custom');
   const [apiKey, setApiKey] = useState('');
   const [baseUrl, setBaseUrl] = useState('');
   const [model, setModel] = useState('gpt-4o-mini');
+  const [showApiKey, setShowApiKey] = useState(false);
+  const [hasSavedKey, setHasSavedKey] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState(null); // { ok: boolean, message: string }
 
@@ -57,6 +97,8 @@ export default function AiSettingsModal({ isOpen, onClose, onSaved }) {
       setApiKey(current.apiKey);
       setBaseUrl(current.baseUrl);
       setModel(current.model);
+      setHasSavedKey(Boolean(current.apiKey));
+      setShowApiKey(false);
       setTestResult(null);
     }
   }, [isOpen]);
@@ -74,19 +116,13 @@ export default function AiSettingsModal({ isOpen, onClose, onSaved }) {
   }
 
   function persistSettings() {
-    const cleanKey = apiKey.trim();
-    const cleanBase = baseUrl.trim();
-    const cleanModel = model.trim() || 'gpt-4o-mini';
-
-    sessionStorage.setItem('custom_ai_provider', provider);
-    sessionStorage.setItem('custom_ai_api_key', cleanKey);
-    sessionStorage.setItem('custom_ai_base_url', cleanBase);
-    sessionStorage.setItem('custom_ai_model', cleanModel);
-    setModel(cleanModel);
-    setBaseUrl(cleanBase);
-    setApiKey(cleanKey);
-
-    if (onSaved) onSaved({ provider, apiKey: cleanKey, baseUrl: cleanBase, model: cleanModel });
+    const saved = saveStoredAiSettings({ provider, baseUrl, apiKey, model });
+    setApiKey(saved.apiKey);
+    setBaseUrl(saved.baseUrl);
+    setModel(saved.model);
+    setHasSavedKey(Boolean(saved.apiKey));
+    if (onSaved) onSaved(saved);
+    return saved;
   }
 
   function handleSaveAndClose(e) {
@@ -95,21 +131,20 @@ export default function AiSettingsModal({ isOpen, onClose, onSaved }) {
     onClose();
   }
 
-  function handleReset() {
+  function handleClearSaved() {
+    clearStoredAiSettings();
     setProvider('custom');
     setApiKey('');
     setBaseUrl('');
     setModel('gpt-4o-mini');
-    setTestResult(null);
-    sessionStorage.removeItem('custom_ai_provider');
-    sessionStorage.removeItem('custom_ai_api_key');
-    sessionStorage.removeItem('custom_ai_base_url');
-    sessionStorage.removeItem('custom_ai_model');
+    setHasSavedKey(false);
+    setShowApiKey(false);
+    setTestResult({ ok: true, message: '已清除本機瀏覽器記憶的金鑰與設定。' });
     if (onSaved) onSaved({ provider: 'custom', apiKey: '', baseUrl: '', model: 'gpt-4o-mini' });
   }
 
   async function handleTestConnection() {
-    persistSettings();
+    const saved = persistSettings();
     setTesting(true);
     setTestResult(null);
 
@@ -117,10 +152,10 @@ export default function AiSettingsModal({ isOpen, onClose, onSaved }) {
       const payload = {
         question: '連線測試（請簡短回覆 OK）',
       };
-      if (apiKey.trim()) {
-        payload.apiKey = apiKey.trim();
-        if (baseUrl.trim()) payload.baseUrl = baseUrl.trim();
-        if (model.trim()) payload.model = model.trim();
+      if (saved.apiKey) {
+        payload.apiKey = saved.apiKey;
+        if (saved.baseUrl) payload.baseUrl = saved.baseUrl;
+        if (saved.model) payload.model = saved.model;
       }
 
       const res = await apiFetch('/api/chat/ask', {
@@ -141,12 +176,12 @@ export default function AiSettingsModal({ isOpen, onClose, onSaved }) {
       if (json.data?.hasSufficientContext) {
         setTestResult({
           ok: true,
-          message: `連線成功！模型 (${json.data.model || model.trim()}) 回應正常。`,
+          message: `連線成功！模型 (${json.data.model || saved.model}) 回應正常，設定已自動記憶。`,
         });
       } else {
         setTestResult({
           ok: true,
-          message: 'API 端點與設定格式驗證成功（目前尚無講義片段，上傳講義後即可正式呼叫模型）。',
+          message: 'API 端點與設定驗證成功並已自動記憶（目前尚無講義片段，上傳講義後即可呼叫模型）。',
         });
       }
     } catch (err) {
@@ -181,14 +216,30 @@ export default function AiSettingsModal({ isOpen, onClose, onSaved }) {
         style={{ width: '100%', maxWidth: '560px', maxHeight: '90vh', overflowY: 'auto' }}
         onClick={(e) => e.stopPropagation()}
       >
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '0.85rem', gap: '0.5rem' }}>
           <div>
             <h3 style={{ fontSize: '1.1rem', fontWeight: 700, color: 'var(--primary)' }}>
               ⚙️ AI 模型與 API 設定
             </h3>
-            <p style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
-              金鑰僅暫存於瀏覽器 Session 記憶體，不會寫入後端資料庫。
+            <p style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginTop: '0.15rem' }}>
+              設定將安全記憶於本機瀏覽器 localStorage，重新整理頁面後自動載入。
             </p>
+            <div style={{ marginTop: '0.45rem' }}>
+              <span style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '0.3rem',
+                fontSize: '0.73rem',
+                fontWeight: 600,
+                padding: '0.18rem 0.55rem',
+                borderRadius: '9999px',
+                backgroundColor: hasSavedKey ? 'var(--success-bg)' : 'var(--surface-muted)',
+                color: hasSavedKey ? 'var(--success)' : 'var(--text-muted)',
+                border: `1px solid ${hasSavedKey ? 'var(--success)' : 'var(--border-color)'}`,
+              }}>
+                {hasSavedKey ? '已在本機瀏覽器記憶金鑰 ✓' : '尚未設定自訂金鑰（使用伺服器預設）'}
+              </span>
+            </div>
           </div>
           <button type="button" className="secondary" onClick={onClose} style={{ padding: '0.3rem 0.65rem' }}>
             ✕
@@ -233,13 +284,24 @@ export default function AiSettingsModal({ isOpen, onClose, onSaved }) {
             <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, marginBottom: '0.3rem' }}>
               API Key（選填，未填則使用伺服器預設環境）
             </label>
-            <input
-              type="password"
-              placeholder="sk-... / AIzaSy... / gsk_..."
-              value={apiKey}
-              onChange={(e) => setApiKey(e.target.value)}
-              style={{ width: '100%', padding: '0.5rem 0.75rem', borderRadius: '8px', fontSize: '0.85rem' }}
-            />
+            <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
+              <input
+                type={showApiKey ? 'text' : 'password'}
+                placeholder="sk-... / AIzaSy... / gsk_..."
+                value={apiKey}
+                onChange={(e) => setApiKey(e.target.value)}
+                style={{ flex: 1, padding: '0.5rem 0.75rem', borderRadius: '8px', fontSize: '0.85rem' }}
+              />
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => setShowApiKey((prev) => !prev)}
+                title={showApiKey ? '隱藏 API Key' : '顯示 API Key'}
+                style={{ padding: '0.48rem 0.7rem', fontSize: '0.85rem', flexShrink: 0 }}
+              >
+                {showApiKey ? '🙈' : '👁️'}
+              </button>
+            </div>
           </div>
 
           <div>
@@ -321,10 +383,10 @@ export default function AiSettingsModal({ isOpen, onClose, onSaved }) {
               <button
                 type="button"
                 className="secondary"
-                onClick={handleReset}
+                onClick={handleClearSaved}
                 style={{ fontSize: '0.82rem', color: 'var(--danger)' }}
               >
-                清除重置
+                🗑️ 清除記憶
               </button>
             </div>
             <button type="submit" className="primary" style={{ fontSize: '0.85rem' }}>
