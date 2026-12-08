@@ -200,25 +200,6 @@ export default function AiChatPanel({
     }
   }
 
-  async function handleReleaseBinary(docId, filename) {
-    if (!window.confirm(`確定要釋放「${filename}」的原始檔空間嗎？\n\n釋放後將無法下載原始檔，但仍可正常進行 AI 問答、檢索與生成筆記。`)) {
-      return;
-    }
-    try {
-      const res = await apiFetch(`/api/documents/${docId}/release-binary`, { method: 'POST' });
-      const json = await res.json();
-      if (res.ok && json.success) {
-        setDocuments((prev) => prev.map((d) => (d.id === docId ? { ...d, hasBinary: false } : d)));
-        setPreviewState((prev) => (prev && prev.documentId === docId ? { ...prev, hasBinary: false } : prev));
-        if (onDocumentsChanged) onDocumentsChanged();
-      } else {
-        alert(json.error?.message || '釋放空間失敗');
-      }
-    } catch (err) {
-      alert(`釋放空間失敗：${err.message}`);
-    }
-  }
-
   function handleNewChat() {
     setActiveSessionId(null);
     setMessages([]);
@@ -599,7 +580,6 @@ export default function AiChatPanel({
                           documentId: doc.id,
                           filename: doc.original_filename,
                           fileExtension: doc.file_extension,
-                          hasBinary: Boolean(doc.hasBinary),
                         })}
                         style={{
                           display: 'flex',
@@ -1106,7 +1086,6 @@ export default function AiChatPanel({
       <RightPreviewDrawer
         previewState={previewState}
         onClose={() => setPreviewState(null)}
-        onReleaseBinary={handleReleaseBinary}
       />
     </div>
   );
