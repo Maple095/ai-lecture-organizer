@@ -194,6 +194,21 @@ ALTER TABLE "documents" ADD COLUMN IF NOT EXISTS "media_type" varchar(30);
 ALTER TABLE "documents" ADD COLUMN IF NOT EXISTS "source_url" text;
 ALTER TABLE "documents" ADD COLUMN IF NOT EXISTS "youtube_video_id" varchar(32);
 ALTER TABLE "document_chunks" ADD COLUMN IF NOT EXISTS "timestamp_seconds" integer;
+
+-- Phase 3 考古題考點熱力圖與跨課程知識關聯圖譜擴充
+ALTER TABLE "documents" ADD COLUMN IF NOT EXISTS "doc_category" text DEFAULT 'lecture';
+ALTER TABLE "document_chunks" ADD COLUMN IF NOT EXISTS "exam_hit_count" integer DEFAULT 0;
+ALTER TABLE "document_chunks" ADD COLUMN IF NOT EXISTS "matched_exam_titles" text[] DEFAULT '{}';
+
+CREATE TABLE IF NOT EXISTS "concept_graphs" (
+  "id" uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  "user_id" uuid NOT NULL REFERENCES "users"("id") ON DELETE CASCADE,
+  "course_id" uuid REFERENCES "courses"("id") ON DELETE CASCADE,
+  "nodes_json" jsonb NOT NULL DEFAULT '[]'::jsonb,
+  "edges_json" jsonb NOT NULL DEFAULT '[]'::jsonb,
+  "updated_at" timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS "idx_concept_graphs_user_course" ON "concept_graphs"("user_id", "course_id");
 `;
 
 export async function runMigration() {

@@ -23,6 +23,7 @@ export default function DocumentList({
   const [editingDocId, setEditingDocId] = useState(null);
   const [editCourseId, setEditCourseId] = useState('');
   const [editTagsText, setEditTagsText] = useState('');
+  const [editDocCategory, setEditDocCategory] = useState('lecture');
   const [savingMeta, setSavingMeta] = useState(false);
 
   const loadDocuments = useCallback(async () => {
@@ -103,6 +104,7 @@ export default function DocumentList({
     setEditingDocId(doc.id);
     setEditCourseId(doc.course_id || '');
     setEditTagsText(Array.isArray(doc.tags) ? doc.tags.join(', ') : '');
+    setEditDocCategory(doc.doc_category || 'lecture');
   }
 
   async function handleSaveMeta(docId) {
@@ -114,6 +116,7 @@ export default function DocumentList({
         body: JSON.stringify({
           courseId: editCourseId || null,
           tags: editTagsText,
+          docCategory: editDocCategory,
         }),
       });
       const json = await res.json();
@@ -291,6 +294,19 @@ export default function DocumentList({
                     <td style={{ padding: '0.75rem 0.5rem', fontWeight: 500 }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
                         <span>{doc.original_filename}</span>
+                        {doc.doc_category === 'exam' && (
+                          <span style={{
+                            fontSize: '0.7rem',
+                            fontWeight: 700,
+                            padding: '0.1rem 0.45rem',
+                            borderRadius: '9999px',
+                            backgroundColor: 'var(--warning-bg)',
+                            color: 'var(--warning)',
+                            border: '1px solid var(--warning)',
+                          }}>
+                            📝 歷屆考古題
+                          </span>
+                        )}
                         {isVideoDocument(doc) && (
                           <span style={{
                             fontSize: '0.7rem',
@@ -484,6 +500,21 @@ export default function DocumentList({
                                 {c.name}{c.code ? ` (${c.code})` : ''}
                               </option>
                             ))}
+                          </select>
+                          <select
+                            value={editDocCategory}
+                            onChange={(e) => setEditDocCategory(e.target.value)}
+                            style={{
+                              padding: '0.35rem 0.6rem',
+                              borderRadius: '6px',
+                              border: '1px solid var(--border-color)',
+                              fontSize: '0.8rem',
+                              backgroundColor: 'var(--bg-input)',
+                              color: 'var(--text-main)',
+                            }}
+                          >
+                            <option value="lecture">📖 一般講義</option>
+                            <option value="exam">📝 歷屆考古題</option>
                           </select>
                           <input
                             type="text"

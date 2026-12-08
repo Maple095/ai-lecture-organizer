@@ -10,6 +10,7 @@ import DocumentList from './components/DocumentList';
 import SearchPanel from './components/SearchPanel';
 import AiChatPanel from './components/AiChatPanel';
 import StudyToolsPanel from './components/StudyToolsPanel';
+import ConceptGraphView from './components/ConceptGraphView';
 import AiSettingsModal, { readStoredAiSettings } from './components/AiSettingsModal';
 
 function MainDashboard() {
@@ -84,7 +85,7 @@ function MainDashboard() {
   }
 
   return (
-    <Layout fullWidth={activeView === 'workspace'} headerProps={headerProps}>
+    <Layout fullWidth={activeView === 'workspace' || activeView === 'graph'} headerProps={headerProps}>
       {/* 手機版模式切換條 */}
       <div
         className="mobile-view-bar"
@@ -104,6 +105,9 @@ function MainDashboard() {
         </button>
         <button type="button" className={activeView === 'study' ? 'primary' : 'secondary'} onClick={() => setActiveView('study')} style={{ flex: 1, fontSize: '0.78rem', padding: '0.35rem' }}>
           📝 筆記測驗
+        </button>
+        <button type="button" className={activeView === 'graph' ? 'primary' : 'secondary'} onClick={() => setActiveView('graph')} style={{ flex: 1, fontSize: '0.78rem', padding: '0.35rem' }}>
+          🕸️ 圖譜
         </button>
       </div>
 
@@ -156,6 +160,10 @@ function MainDashboard() {
         <div style={{ maxWidth: '920px', margin: '0 auto' }}>
           <StudyToolsPanel courses={courses} />
         </div>
+      )}
+
+      {activeView === 'graph' && (
+        <ConceptGraphView courses={courses} />
       )}
 
       <AiSettingsModal

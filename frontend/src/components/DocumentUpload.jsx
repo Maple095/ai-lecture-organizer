@@ -5,6 +5,7 @@ export default function DocumentUpload({ onUploadSuccess, courses = [], selected
   const [file, setFile] = useState(null);
   const [courseId, setCourseId] = useState('');
   const [tagsInput, setTagsInput] = useState('');
+  const [docCategory, setDocCategory] = useState('lecture');
   const [uploading, setUploading] = useState(false);
   const [uploadStage, setUploadStage] = useState(''); // '' | 'uploading' | 'processing' | 'done'
   const [error, setError] = useState(null);
@@ -39,6 +40,11 @@ export default function DocumentUpload({ onUploadSuccess, courses = [], selected
         return;
       }
       setFile(selected);
+      if (/考古題|期中|期末|歷屆/.test(selected.name)) {
+        setDocCategory('exam');
+      } else {
+        setDocCategory('lecture');
+      }
     }
   }
 
@@ -63,6 +69,7 @@ export default function DocumentUpload({ onUploadSuccess, courses = [], selected
       if (tagsInput.trim()) {
         formData.append('tags', tagsInput.trim());
       }
+      formData.append('docCategory', docCategory);
 
       const res = await apiFetch('/api/documents/upload', {
         method: 'POST',
@@ -78,6 +85,7 @@ export default function DocumentUpload({ onUploadSuccess, courses = [], selected
       const docId = json.data?.id;
       setFile(null);
       setTagsInput('');
+      setDocCategory('lecture');
       if (fileInputRef.current) fileInputRef.current.value = '';
       if (onUploadSuccess) onUploadSuccess(json.data);
 
@@ -255,6 +263,46 @@ export default function DocumentUpload({ onUploadSuccess, courses = [], selected
                 fontSize: '0.85rem',
               }}
             />
+          </div>
+        </div>
+
+        <div>
+          <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 500, color: 'var(--text-muted)', marginBottom: '0.35rem' }}>
+            文件性質（標記考古題後可啟用考點熱力圖比對與預測）
+          </label>
+          <div style={{ display: 'inline-flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              onClick={() => setDocCategory('lecture')}
+              style={{
+                padding: '0.4rem 0.85rem',
+                borderRadius: '8px',
+                fontSize: '0.82rem',
+                fontWeight: docCategory === 'lecture' ? 600 : 500,
+                backgroundColor: docCategory === 'lecture' ? 'var(--primary-light)' : 'var(--surface-muted)',
+                color: docCategory === 'lecture' ? 'var(--primary)' : 'var(--text-main)',
+                border: docCategory === 'lecture' ? '1px solid var(--primary-border)' : '1px solid var(--border-color)',
+                cursor: 'pointer',
+              }}
+            >
+              📖 一般講義
+            </button>
+            <button
+              type="button"
+              onClick={() => setDocCategory('exam')}
+              style={{
+                padding: '0.4rem 0.85rem',
+                borderRadius: '8px',
+                fontSize: '0.82rem',
+                fontWeight: docCategory === 'exam' ? 600 : 500,
+                backgroundColor: docCategory === 'exam' ? 'var(--warning-bg)' : 'var(--surface-muted)',
+                color: docCategory === 'exam' ? 'var(--warning)' : 'var(--text-main)',
+                border: docCategory === 'exam' ? '1px solid var(--warning)' : '1px solid var(--border-color)',
+                cursor: 'pointer',
+              }}
+            >
+              📝 歷屆考古題
+            </button>
           </div>
         </div>
 

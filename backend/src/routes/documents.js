@@ -82,11 +82,13 @@ router.post('/upload', handleSingleUpload, async (req, res, next) => {
     }
     const courseId = req.body.courseId || null;
     const tags = req.body.tags || [];
+    const docCategory = req.body.docCategory;
     const document = await uploadDocument({
       userId: req.user.id,
       file: req.file,
       courseId,
       tags,
+      docCategory,
     });
 
     // 非同步自動觸發背景解析 (不阻塞 HTTP 回應；測試環境下避免懸掛未等待之非同步連線)
@@ -158,12 +160,13 @@ router.get('/', async (req, res, next) => {
  */
 router.patch('/:id', async (req, res, next) => {
   try {
-    const { courseId, tags } = req.body;
+    const { courseId, tags, docCategory } = req.body;
     const updated = await updateDocumentMetadata({
       id: req.params.id,
       userId: req.user.id,
       courseId,
       tags,
+      docCategory,
     });
     return successResponse(res, updated, 200, '講義分類與標籤已更新');
   } catch (err) {

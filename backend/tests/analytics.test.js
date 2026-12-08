@@ -1,0 +1,314 @@
+import { jest } from '@jest/globals';
+import request from 'supertest';
+import { createApp } from '../src/app.js';
+import { pool } from '../src/db/index.js';
+import { searchService } from '../src/services/searchService.js';
+import { AiProviderAdapter } from '../src/ai/providerAdapter.js';
+import { normalizeDocCategory } from '../src/services/documentService.js';
+import { extractExamQuestions } from '../src/services/heatmapService.js';
+
+describe('Analytics Heatmap & Concept Graph API Tests', () => {
+  const mockUserId = 'analytics-user-uuid-1';
+  let authApp;
+  let guestApp;
+
+  beforeAll(() => {
+    authApp = createApp({
+      testUser: {
+        id: mockUserId,
+        email: 'analytics@test.com',
+        displayName: 'Analytics Student',
+      },
+    });
+    guestApp = createApp();
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test('Unauthenticated requests to /api/analytics/* are rejected with 401', async () => {
+    const res = await request(guestApp).get('/api/analytics/graph');
+    expect(res.status).toBe(401);
+    expect(res.body.success).toBe(false);
+  });
+
+  test('normalizeDocCategory auto-detects exam files and validates explicit category', () => {
+    expect(normalizeDocCategory(undefined, '112年資料庫期中考考古題.pdf', [])).toBe('exam');
+    expect(normalizeDocCategory(null, 'lecture01.pdf', ['歷屆'])).toBe('exam');
+    expect(normalizeDocCategory(null, 'lecture01.pdf', ['筆記'])).toBe('lecture');
+    expect(normalizeDocCategory('exam', 'notes.pdf', [])).toBe('exam');
+    expect(normalizeDocCategory('lecture', '期中考.pdf', [])).toBe('lecture');
+    expect(() => normalizeDocCategory('invalid_cat', 'notes.pdf', [])).toThrow();
+  });
+
+  test('extractExamQuestions splits numbered exam prompts cleanly', () => {
+    const text = '1. 請說明資料庫第一正規化 (1NF) 與第二正規化 (2NF) 的差異。\n2. 什麼是 B+ Tree 索引的優點？';
+    const questions = extractExamQuestions(text);
+    expect(questions.length).toBe(2);
+    expect(questions[0]).toContain('第一正規化');
+    expect(questions[1]).toContain('B+ Tree');
+  });
+
+  test('POST /api/analytics/heatmap/analyze matches exam questions to lecture chunks and updates hit counts', async () => {
+    const updateCalls = [];
+    jest.spyOn(pool, 'query').mockImplementation(async (sql, params) => {
+      if (typeof sql === 'string' && sql.includes("doc_category = 'exam'") && sql.includes('FROM documents')) {
+        return {
+          rowCount: 1,
+          rows: [{ id: 'exam-doc-1', original_filename: '112期末考.pdf', course_id: 'course-1' }],
+        };
+      }
+      if (typeof sql === 'string' && sql.includes("COALESCE(doc_category, 'lecture') = 'lecture'") && sql.includes('FROM documents')) {
+        return {
+          rowCount: 1,
+          rows: [{ id: 'lec-doc-1', original_filename: '正規化講義.pdf', course_id: 'course-1' }],
+        };
+      }
+      if (typeof sql === 'string' && sql.includes('SET exam_hit_count = 0')) {
+        return { rowCount: 2, rows: [] };
+      }
+      if (typeof sql === 'string' && sql.includes('FROM document_chunks c') && sql.includes('JOIN documents d')) {
+        return {
+          rowCount: 1,
+          rows: [
+            {
+              id: 'exam-chunk-1',
+              document_id: 'exam-doc-1',
+              content: '1. 請說明資料庫第一正規化 (1NF) 的定義。\n2. 請說明 B+ Tree 節點分裂過程。',
+              original_filename: '112期末考.pdf',
+            },
+          ],
+        };
+      }
+      if (typeof sql === 'string' && sql.includes('SET exam_hit_count = $1, matched_exam_titles = $2')) {
+        updateCalls.push(params);
+        return { rowCount: 1, rows: [] };
+      }
+      if (typeof sql === 'string' && sql.includes('SELECT id, document_id') && sql.includes('FROM document_chunks')) {
+        return {
+          rowCount: 2,
+          rows: [
+            { id: 'lec-chunk-1', document_id: 'lec-doc-1' },
+            { id: 'lec-chunk-2', document_id: 'lec-doc-1' },
+          ],
+        };
+      }
+      return { rowCount: 0, rows: [] };
+    });
+
+    jest.spyOn(searchService, 'searchChunks').mockImplementation(async ({ queryStr }) => {
+      if (queryStr.includes('正規化')) {
+        return [
+          {
+            id: 'lec-chunk-1',
+            document_id: 'lec-doc-1',
+            chunk_index: 0,
+            page_number: 3,
+            original_filename: '正規化講義.pdf',
+            content: '第一正規化 (1NF) 要求所有欄位具備原子性。',
+          },
+        ];
+      }
+      return [];
+    });
+
+    const res = await request(authApp)
+      .post('/api/analytics/heatmap/analyze')
+      .send({ courseId: 'course-1' });
+
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(true);
+    expect(res.body.data.totalExamDocs).toBe(1);
+    expect(res.body.data.totalQuestions).toBe(2);
+    expect(res.body.data.topHotChunks).toHaveLength(1);
+    expect(res.body.data.topHotChunks[0].examHitCount).toBe(1);
+    expect(res.body.data.topHotChunks[0].matchedExamTitles).toContain('112期末考.pdf');
+    expect(res.body.data.documentCoverage[0].coverageRate).toBe(50);
+    expect(updateCalls).toHaveLength(1);
+  });
+
+  test('GET /api/analytics/heatmap/document/:documentId returns chunk heatmap data and 404 when missing', async () => {
+    jest.spyOn(pool, 'query').mockImplementation(async (sql, params) => {
+      if (typeof sql === 'string' && sql.includes('FROM documents') && params[0] === 'missing-doc') {
+        return { rowCount: 0, rows: [] };
+      }
+      if (typeof sql === 'string' && sql.includes('FROM documents')) {
+        return {
+          rowCount: 1,
+          rows: [{ id: 'lec-doc-1', original_filename: '演算法.pdf', doc_category: 'lecture', status: 'completed' }],
+        };
+      }
+      if (typeof sql === 'string' && sql.includes('FROM document_chunks')) {
+        return {
+          rowCount: 1,
+          rows: [
+            {
+              id: 'c1',
+              chunk_index: 0,
+              page_number: 2,
+              content: '動態規劃具備最佳子結構性質。',
+              exam_hit_count: 3,
+              matched_exam_titles: ['111期中考.pdf', '112期中考.pdf'],
+            },
+          ],
+        };
+      }
+      return { rowCount: 0, rows: [] };
+    });
+
+    const missingRes = await request(authApp).get('/api/analytics/heatmap/document/missing-doc');
+    expect(missingRes.status).toBe(404);
+
+    const okRes = await request(authApp).get('/api/analytics/heatmap/document/lec-doc-1');
+    expect(okRes.status).toBe(200);
+    expect(okRes.body.data.chunks).toHaveLength(1);
+    expect(okRes.body.data.chunks[0].exam_hit_count).toBe(3);
+  });
+
+  test('POST /api/analytics/heatmap/predict generates predicted exam questions from cold chunks', async () => {
+    jest.spyOn(pool, 'query').mockImplementation(async (sql) => {
+      if (typeof sql === 'string' && sql.includes('COALESCE(c.exam_hit_count, 0) = 0')) {
+        return {
+          rowCount: 1,
+          rows: [
+            {
+              id: 'cold-1',
+              document_id: 'lec-doc-1',
+              chunk_index: 4,
+              page_number: 12,
+              original_filename: '作業系統.pdf',
+              content: '定義：死結（Deadlock）的四個必要條件包含互斥、持有與等待、不可搶奪與循環等待。',
+            },
+          ],
+        };
+      }
+      return { rowCount: 0, rows: [] };
+    });
+
+    jest.spyOn(AiProviderAdapter.prototype, 'generateChatCompletion').mockResolvedValue({
+      model: 'gemini-3.8-flash',
+      content: JSON.stringify({
+        predictions: [
+          {
+            question: '請列出作業系統中死結發生的四個必要條件並簡述之。',
+            answer: '互斥、持有與等待、不可搶奪、循環等待。',
+            explanation: '四個條件同時成立時系統才可能進入死結狀態。',
+            sourceDocTitle: '作業系統.pdf',
+            pageNumber: 12,
+            reason: '屬於核心定義且歷屆未考過',
+          },
+        ],
+      }),
+    });
+
+    const res = await request(authApp)
+      .post('/api/analytics/heatmap/predict')
+      .send({ courseId: 'course-1', apiKey: 'test-key' });
+
+    expect(res.status).toBe(200);
+    expect(res.body.data.predictions).toHaveLength(1);
+    expect(res.body.data.predictions[0].pageNumber).toBe(12);
+    expect(res.body.data.coldChunkCount).toBe(1);
+  });
+
+  test('POST /api/analytics/graph/build and GET /api/analytics/graph persist and retrieve concept graph', async () => {
+    const sampleNodes = [
+      {
+        id: 'n1',
+        label: '二元搜尋樹',
+        category: '資料結構',
+        importance: 5,
+        summary: '左子樹小於根節點、右子樹大於根節點的樹狀結構',
+        sourceDocId: 'doc-1',
+        sourceDocTitle: '樹狀結構.pdf',
+        pageNumber: 4,
+        examHitCount: 2,
+      },
+      {
+        id: 'n2',
+        label: 'AVL 樹',
+        category: '資料結構',
+        importance: 4,
+        summary: '透過旋轉維持平衡的二元搜尋樹',
+        sourceDocId: 'doc-1',
+        sourceDocTitle: '樹狀結構.pdf',
+        pageNumber: 9,
+        examHitCount: 1,
+      },
+    ];
+    const sampleEdges = [{ source: 'n1', target: 'n2', relation: '演進為' }];
+
+    jest.spyOn(pool, 'query').mockImplementation(async (sql) => {
+      if (typeof sql === 'string' && sql.includes('FROM document_chunks c')) {
+        return {
+          rowCount: 1,
+          rows: [
+            {
+              id: 'c1',
+              document_id: 'doc-1',
+              chunk_index: 0,
+              page_number: 4,
+              exam_hit_count: 2,
+              original_filename: '樹狀結構.pdf',
+              course_name: '資料結構',
+              content: '二元搜尋樹與 AVL 平衡樹的定義與旋轉操作。',
+            },
+          ],
+        };
+      }
+      if (typeof sql === 'string' && sql.includes('SELECT id FROM concept_graphs')) {
+        return { rowCount: 0, rows: [] };
+      }
+      if (typeof sql === 'string' && sql.includes('INSERT INTO concept_graphs')) {
+        return {
+          rowCount: 1,
+          rows: [
+            {
+              id: 'graph-1',
+              user_id: mockUserId,
+              course_id: 'course-1',
+              nodes_json: sampleNodes,
+              edges_json: sampleEdges,
+              updated_at: '2026-12-09T00:00:00.000Z',
+            },
+          ],
+        };
+      }
+      if (typeof sql === 'string' && sql.includes('FROM concept_graphs')) {
+        return {
+          rowCount: 1,
+          rows: [
+            {
+              id: 'graph-1',
+              course_id: 'course-1',
+              nodes_json: sampleNodes,
+              edges_json: sampleEdges,
+              updated_at: '2026-12-09T00:00:00.000Z',
+            },
+          ],
+        };
+      }
+      return { rowCount: 0, rows: [] };
+    });
+
+    jest.spyOn(AiProviderAdapter.prototype, 'generateChatCompletion').mockResolvedValue({
+      model: 'gemini-3.8-flash',
+      content: JSON.stringify({ nodes: sampleNodes, edges: sampleEdges }),
+    });
+
+    const buildRes = await request(authApp)
+      .post('/api/analytics/graph/build')
+      .send({ courseId: 'course-1', apiKey: 'test-key' });
+
+    expect(buildRes.status).toBe(200);
+    expect(buildRes.body.data.graphId).toBe('graph-1');
+    expect(buildRes.body.data.nodes).toHaveLength(2);
+    expect(buildRes.body.data.edges).toHaveLength(1);
+
+    const getRes = await request(authApp).get('/api/analytics/graph?courseId=course-1');
+    expect(getRes.status).toBe(200);
+    expect(getRes.body.data.graphId).toBe('graph-1');
+    expect(getRes.body.data.nodes).toHaveLength(2);
+  });
+});

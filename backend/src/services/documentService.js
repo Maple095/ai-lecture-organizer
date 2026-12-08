@@ -113,15 +113,34 @@ export function sanitizeFilename(filename) {
   return clean || 'unnamed_document';
 }
 
+export function normalizeDocCategory(docCategory, filename = '', tags = []) {
+  if (docCategory !== undefined && docCategory !== null && String(docCategory).trim() !== '') {
+    const clean = String(docCategory).trim().toLowerCase();
+    if (clean === 'exam' || clean === 'lecture') {
+      return clean;
+    }
+    const err = new Error('無效的文件類型（僅支援 lecture 或 exam）');
+    err.code = 'INVALID_DOC_CATEGORY';
+    err.status = 400;
+    throw err;
+  }
+  const examPattern = /考古題|期中考|期末考|歷屆/;
+  if (examPattern.test(filename || '')) return 'exam';
+  if (Array.isArray(tags) && tags.some((t) => examPattern.test(String(t)))) return 'exam';
+  return 'lecture';
+}
+
 /**
  * 上傳並保存原始講義檔案
  * @param {Object} params
  * @param {string} params.userId
  * @param {Object} params.file - multer file 物件 (包含 buffer, originalname, size, mimetype)
  * @param {string} [params.courseId]
+ * @param {Array<string>} [params.tags]
+ * @param {string} [params.docCategory] - 'lecture' 或 'exam'
  * @returns {Promise<Object>} 建立之 Document 資料表物件
  */
-export async function uploadDocument({ userId, file, courseId = null, tags = [] }) {
+export async function uploadDocument({ userId, file, courseId = null, tags = [], docCategory = null }) {
   if (!file) {
     const err = new Error('請選擇要上傳的檔案');
     err.code = 'NO_FILE_PROVIDED';
@@ -149,6 +168,7 @@ export async function uploadDocument({ userId, file, courseId = null, tags = [] 
   // 完整保留並安全處理繁簡中文檔名（絕對不將中文轉為 x）
   const originalFilename = sanitizeFilename(file.originalname);
   file.originalname = originalFilename;
+  const resolvedDocCategory = normalizeDocCategory(docCategory, originalFilename, normalizedTags);
 
   // 1. 檔案大小檢查
   if (file.size > MAX_FILE_SIZE_BYTES) {
@@ -182,11 +202,11 @@ export async function uploadDocument({ userId, file, courseId = null, tags = [] 
     INSERT INTO documents (
       id, user_id, course_id, original_filename, storage_path, file_size,
       mime_type, file_extension, checksum_sha256, status, processing_version,
-      retry_count, reprocess_count, tags, file_data
-    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending', 1, 0, 0, $10, $11)
+      retry_count, reprocess_count, tags, file_data, doc_category
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending', 1, 0, 0, $10, $11, $12)
     RETURNING id, user_id, course_id, original_filename, storage_path, file_size,
               mime_type, file_extension, checksum_sha256, status, processing_version,
-              tags, created_at, updated_at;
+              tags, doc_category, created_at, updated_at;
   `;
 
   try {
@@ -202,6 +222,7 @@ export async function uploadDocument({ userId, file, courseId = null, tags = [] 
       saveResult.checksum,
       normalizedTags,
       fileBuffer,
+      resolvedDocCategory,
     ]);
     return res.rows[0];
   } catch (err) {
@@ -300,7 +321,7 @@ export async function listDocuments({
   const dataSql = `
     SELECT id, user_id, course_id, original_filename, file_size, mime_type,
            file_extension, checksum_sha256, status, error_message, tags,
-           page_count, ocr_used, processing_progress,
+           page_count, ocr_used, processing_progress, doc_category,
            file_type, media_type, source_url, youtube_video_id,
            (SELECT name FROM courses WHERE id = documents.course_id AND user_id = documents.user_id) AS course_name,
            (SELECT color FROM courses WHERE id = documents.course_id AND user_id = documents.user_id) AS course_color,
@@ -340,9 +361,9 @@ export async function listDocuments({
 }
 
 /**
- * 更新文件所屬課程與標籤 (多租戶隔離)
+ * 更新文件所屬課程、標籤與類型 (多租戶隔離)
  */
-export async function updateDocumentMetadata({ id, userId, courseId, tags }) {
+export async function updateDocumentMetadata({ id, userId, courseId, tags, docCategory }) {
   const existing = await getDocumentById({ id, userId });
 
   let nextCourseId = existing.course_id;
@@ -365,18 +386,21 @@ export async function updateDocumentMetadata({ id, userId, courseId, tags }) {
   }
 
   const nextTags = tags !== undefined ? normalizeTags(tags) : (existing.tags || []);
+  const nextDocCategory = docCategory !== undefined
+    ? normalizeDocCategory(docCategory, existing.original_filename, nextTags)
+    : (existing.doc_category || 'lecture');
 
   const updateSql = `
     UPDATE documents
-    SET course_id = $1, tags = $2, updated_at = NOW()
-    WHERE id = $3 AND user_id = $4
+    SET course_id = $1, tags = $2, doc_category = $3, updated_at = NOW()
+    WHERE id = $4 AND user_id = $5
     RETURNING id, user_id, course_id, original_filename, file_size, mime_type,
-              file_extension, checksum_sha256, status, error_message, tags,
+              file_extension, checksum_sha256, status, error_message, tags, doc_category,
               (SELECT name FROM courses WHERE id = documents.course_id AND user_id = documents.user_id) AS course_name,
               (SELECT color FROM courses WHERE id = documents.course_id AND user_id = documents.user_id) AS course_color,
               created_at, updated_at;
   `;
-  const res = await query(updateSql, [nextCourseId, nextTags, id, userId]);
+  const res = await query(updateSql, [nextCourseId, nextTags, nextDocCategory, id, userId]);
   return res.rows[0];
 }
 
@@ -391,7 +415,7 @@ export async function getDocumentById({ id, userId }) {
   const sql = `
     SELECT id, user_id, course_id, original_filename, storage_path, file_size,
            mime_type, file_extension, checksum_sha256, status, error_message,
-           tags, file_type, media_type, source_url, youtube_video_id,
+           tags, doc_category, file_type, media_type, source_url, youtube_video_id,
            processing_version, retry_count, reprocess_count, created_at, updated_at
     FROM documents
     WHERE id = $1 AND user_id = $2;
