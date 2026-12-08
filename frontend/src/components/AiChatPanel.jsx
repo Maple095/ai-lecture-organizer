@@ -3,7 +3,7 @@ import MarkdownRenderer from './MarkdownRenderer';
 import InteractiveQuizCard from './InteractiveQuizCard';
 import InteractiveFlashcard from './InteractiveFlashcard';
 import RightPreviewDrawer from './RightPreviewDrawer';
-import VideoImportModal, { isVideoDocument } from './VideoImportModal';
+import { isVideoDocument } from './VideoImportModal';
 import { readStoredAiSettings } from './AiSettingsModal';
 import { apiFetch } from '../utils/api';
 
@@ -67,7 +67,6 @@ export default function AiChatPanel({
 
   // 右側預覽抽屜、複製與存為筆記狀態
   const [previewState, setPreviewState] = useState(null);
-  const [videoModalOpen, setVideoModalOpen] = useState(false);
   const [copiedIdx, setCopiedIdx] = useState(null);
   const [savedNoteIdx, setSavedNoteIdx] = useState(null);
 
@@ -617,25 +616,14 @@ export default function AiChatPanel({
                 onChange={handleQuickUpload}
                 style={{ display: 'none' }}
               />
-              <div style={{ display: 'flex', gap: '0.3rem' }}>
-                <button
-                  type="button"
-                  className="secondary"
-                  onClick={() => setVideoModalOpen(true)}
-                  style={{ fontSize: '0.7rem', padding: '0.24rem 0.45rem' }}
-                  title="匯入 YouTube 或本機影片"
-                >
-                  🎬 影片
-                </button>
-                <button
-                  type="button"
-                  className="primary"
-                  onClick={() => fileInputRef.current?.click()}
-                  style={{ fontSize: '0.72rem', padding: '0.25rem 0.55rem' }}
-                >
-                  + 上傳
-                </button>
-              </div>
+              <button
+                type="button"
+                className="primary"
+                onClick={() => fileInputRef.current?.click()}
+                style={{ fontSize: '0.72rem', padding: '0.25rem 0.55rem' }}
+              >
+                + 上傳
+              </button>
             </div>
 
             {uploadStage && (
@@ -1215,16 +1203,6 @@ export default function AiChatPanel({
       <RightPreviewDrawer
         previewState={previewState}
         onClose={() => setPreviewState(null)}
-      />
-
-      <VideoImportModal
-        isOpen={videoModalOpen}
-        onClose={() => setVideoModalOpen(false)}
-        courses={courses}
-        onImportSuccess={() => {
-          loadDocuments();
-          if (onDocumentsChanged) onDocumentsChanged();
-        }}
       />
     </div>
   );

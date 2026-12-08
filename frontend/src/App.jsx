@@ -11,7 +11,6 @@ import SearchPanel from './components/SearchPanel';
 import AiChatPanel from './components/AiChatPanel';
 import StudyToolsPanel from './components/StudyToolsPanel';
 import AiSettingsModal, { readStoredAiSettings } from './components/AiSettingsModal';
-import VideoImportModal from './components/VideoImportModal';
 
 function MainDashboard() {
   const { user } = useAuth();
@@ -20,7 +19,6 @@ function MainDashboard() {
     typeof window !== 'undefined' ? window.innerWidth > 1024 : true
   ));
   const [aiSettingsOpen, setAiSettingsOpen] = useState(false);
-  const [libraryVideoModalOpen, setLibraryVideoModalOpen] = useState(false);
   const [pendingVideoAction, setPendingVideoAction] = useState(null);
   const [hasCustomKey, setHasCustomKey] = useState(() => Boolean(readStoredAiSettings().apiKey));
 
@@ -128,7 +126,6 @@ function MainDashboard() {
             selectedCourseId={selectedCourseId}
             onSelectCourse={setSelectedCourseId}
             onCoursesChanged={handleCoursesChanged}
-            onOpenVideoImport={() => setLibraryVideoModalOpen(true)}
           />
           <DocumentUpload
             onUploadSuccess={handleUploadSuccess}
@@ -152,12 +149,6 @@ function MainDashboard() {
           <div style={{ marginTop: '1.5rem' }}>
             <SearchPanel />
           </div>
-          <VideoImportModal
-            isOpen={libraryVideoModalOpen}
-            onClose={() => setLibraryVideoModalOpen(false)}
-            courses={courses}
-            onImportSuccess={handleUploadSuccess}
-          />
         </div>
       )}
 

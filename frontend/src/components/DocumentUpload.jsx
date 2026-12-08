@@ -1,8 +1,10 @@
 import React, { useState, useRef, useEffect } from 'react';
+import VideoImportModal from './VideoImportModal';
 import { apiFetch } from '../utils/api';
 
 export default function DocumentUpload({ onUploadSuccess, courses = [], selectedCourseId = 'all' }) {
   const [file, setFile] = useState(null);
+  const [videoModalOpen, setVideoModalOpen] = useState(false);
   const [courseId, setCourseId] = useState('');
   const [tagsInput, setTagsInput] = useState('');
   const [uploading, setUploading] = useState(false);
@@ -124,9 +126,19 @@ export default function DocumentUpload({ onUploadSuccess, courses = [], selected
 
   return (
     <div className="card" style={{ marginBottom: '1.5rem' }}>
-      <h3 style={{ fontSize: '1.1rem', fontWeight: 600, color: 'var(--primary)', marginBottom: '0.5rem' }}>
-        📤 上傳講義或教材文件
-      </h3>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem', flexWrap: 'wrap', gap: '0.5rem' }}>
+        <h3 style={{ fontSize: '1.1rem', fontWeight: 600, color: 'var(--primary)', margin: 0 }}>
+          📤 上傳講義或教材文件
+        </h3>
+        <button
+          type="button"
+          className="secondary"
+          onClick={() => setVideoModalOpen(true)}
+          style={{ fontSize: '0.8rem', padding: '0.35rem 0.75rem', borderColor: 'var(--primary-border)', color: 'var(--primary)' }}
+        >
+          🎬 匯入 YouTube 影片
+        </button>
+      </div>
       <p style={{ fontSize: '0.8125rem', color: 'var(--text-muted)', marginBottom: '1rem' }}>
         支援格式：PDF、Word (.docx)、Excel (.xlsx)、PPT (.pptx)、CSV、TXT、Markdown、圖片（上限 10MB）、影片／音訊（.mp4、.webm、.mp3、.m4a，上限 25MB）
       </p>
@@ -278,6 +290,15 @@ export default function DocumentUpload({ onUploadSuccess, courses = [], selected
           </button>
         </div>
       </form>
+
+      <VideoImportModal
+        isOpen={videoModalOpen}
+        onClose={() => setVideoModalOpen(false)}
+        courses={courses}
+        onImportSuccess={(doc) => {
+          if (onUploadSuccess) onUploadSuccess(doc);
+        }}
+      />
     </div>
   );
 }

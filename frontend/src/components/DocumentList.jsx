@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import VideoImportModal, { isVideoDocument } from './VideoImportModal';
+import { isVideoDocument } from './VideoImportModal';
 import { apiFetch, getDocumentActionUrl } from '../utils/api';
 
 export default function DocumentList({
@@ -13,7 +13,6 @@ export default function DocumentList({
   const [documents, setDocuments] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
-  const [videoModalOpen, setVideoModalOpen] = useState(false);
 
   // 篩選與排序狀態
   const [keyword, setKeyword] = useState('');
@@ -179,19 +178,9 @@ export default function DocumentList({
         <h3 style={{ fontSize: '1.1rem', fontWeight: 600, color: 'var(--primary)', margin: 0 }}>
           📚 我的講義與檔案列表 ({documents.length})
         </h3>
-        <div style={{ display: 'flex', gap: '0.45rem', alignItems: 'center' }}>
-          <button
-            type="button"
-            className="primary"
-            onClick={() => setVideoModalOpen(true)}
-            style={{ fontSize: '0.8rem' }}
-          >
-            🎬 匯入影片（YouTube / 本機影片）
-          </button>
-          <button className="secondary" onClick={loadDocuments} style={{ fontSize: '0.8rem' }}>
-            重新整理
-          </button>
-        </div>
+        <button className="secondary" onClick={loadDocuments} style={{ fontSize: '0.8rem' }}>
+          重新整理
+        </button>
       </div>
 
       {/* 篩選與排序工具列 */}
@@ -537,15 +526,6 @@ export default function DocumentList({
           </table>
         </div>
       )}
-      <VideoImportModal
-        isOpen={videoModalOpen}
-        onClose={() => setVideoModalOpen(false)}
-        courses={courses}
-        onImportSuccess={() => {
-          loadDocuments();
-          if (onDocumentsChanged) onDocumentsChanged();
-        }}
-      />
     </div>
   );
 }
