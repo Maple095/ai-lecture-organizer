@@ -7,6 +7,7 @@ import {
   uploadDocument,
   listDocuments,
   getDocumentById,
+  getDocumentChunks,
   getDocumentBinary,
   getDatabaseStorageUsage,
   releaseDocumentBinary,
@@ -17,6 +18,7 @@ import {
   MAX_FILE_SIZE_BYTES
 } from '../services/documentService.js';
 import { processDocument } from '../services/pipelineService.js';
+import { importYoutubeVideo } from '../services/videoService.js';
 import { storageAdapter } from '../storage/index.js';
 import { successResponse, errorResponse } from '../utils/response.js';
 import { config } from '../config/index.js';
@@ -96,6 +98,28 @@ router.post('/upload', handleSingleUpload, async (req, res, next) => {
     }
 
     return successResponse(res, document, 201, '檔案上傳成功，已持久化保存');
+  } catch (err) {
+    if (err.status) {
+      return errorResponse(res, err.code, err.message, err.status);
+    }
+    next(err);
+  }
+});
+
+/**
+ * @route POST /api/documents/video-url
+ * @desc 匯入 YouTube 影片連結並擷取字幕建立時間戳記索引 (必須排在 /:id 路由之前)
+ */
+router.post('/video-url', async (req, res, next) => {
+  try {
+    const { url, courseId, tags } = req.body || {};
+    const result = await importYoutubeVideo({
+      userId: req.user.id,
+      url,
+      courseId: courseId || null,
+      tags: tags || [],
+    });
+    return successResponse(res, result, 201, 'YouTube 影片字幕擷取與索引建立完成');
   } catch (err) {
     if (err.status) {
       return errorResponse(res, err.code, err.message, err.status);
@@ -206,6 +230,25 @@ router.post('/:id/release-binary', async (req, res, next) => {
 });
 
 /**
+ * @route GET /api/documents/:id/chunks
+ * @desc 取得單一文件的文字切片與影片時間軸逐字稿
+ */
+router.get('/:id/chunks', async (req, res, next) => {
+  try {
+    const chunks = await getDocumentChunks({
+      id: req.params.id,
+      userId: req.user.id,
+    });
+    return successResponse(res, { items: chunks }, 200);
+  } catch (err) {
+    if (err.status) {
+      return errorResponse(res, err.code, err.message, err.status);
+    }
+    next(err);
+  }
+});
+
+/**
  * @route GET /api/documents/:id
  * @desc 取得單一文件詳細資訊
  */
@@ -248,6 +291,25 @@ router.post('/:id/release-binary', async (req, res, next) => {
       userId: req.user.id,
     });
     return successResponse(res, result, 200, '已釋放原始檔案空間，純文字切片與 AI 問答功能完整保留');
+  } catch (err) {
+    if (err.status) {
+      return errorResponse(res, err.code, err.message, err.status);
+    }
+    next(err);
+  }
+});
+
+/**
+ * @route GET /api/documents/:id/chunks
+ * @desc 取得單一文件的文字切片與影片時間軸逐字稿
+ */
+router.get('/:id/chunks', async (req, res, next) => {
+  try {
+    const chunks = await getDocumentChunks({
+      id: req.params.id,
+      userId: req.user.id,
+    });
+    return successResponse(res, { items: chunks }, 200);
   } catch (err) {
     if (err.status) {
       return errorResponse(res, err.code, err.message, err.status);
@@ -313,6 +375,25 @@ router.post('/:id/release-binary', async (req, res, next) => {
       userId: req.user.id,
     });
     return successResponse(res, result, 200, '已釋放原始檔案空間，純文字切片與 AI 問答功能完整保留');
+  } catch (err) {
+    if (err.status) {
+      return errorResponse(res, err.code, err.message, err.status);
+    }
+    next(err);
+  }
+});
+
+/**
+ * @route GET /api/documents/:id/chunks
+ * @desc 取得單一文件的文字切片與影片時間軸逐字稿
+ */
+router.get('/:id/chunks', async (req, res, next) => {
+  try {
+    const chunks = await getDocumentChunks({
+      id: req.params.id,
+      userId: req.user.id,
+    });
+    return successResponse(res, { items: chunks }, 200);
   } catch (err) {
     if (err.status) {
       return errorResponse(res, err.code, err.message, err.status);

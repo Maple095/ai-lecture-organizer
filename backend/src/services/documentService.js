@@ -301,6 +301,7 @@ export async function listDocuments({
     SELECT id, user_id, course_id, original_filename, file_size, mime_type,
            file_extension, checksum_sha256, status, error_message, tags,
            page_count, ocr_used, processing_progress,
+           file_type, media_type, source_url, youtube_video_id,
            (SELECT name FROM courses WHERE id = documents.course_id AND user_id = documents.user_id) AS course_name,
            (SELECT color FROM courses WHERE id = documents.course_id AND user_id = documents.user_id) AS course_color,
            created_at, updated_at
@@ -390,7 +391,8 @@ export async function getDocumentById({ id, userId }) {
   const sql = `
     SELECT id, user_id, course_id, original_filename, storage_path, file_size,
            mime_type, file_extension, checksum_sha256, status, error_message,
-           tags, processing_version, retry_count, reprocess_count, created_at, updated_at
+           tags, file_type, media_type, source_url, youtube_video_id,
+           processing_version, retry_count, reprocess_count, created_at, updated_at
     FROM documents
     WHERE id = $1 AND user_id = $2;
   `;
@@ -529,4 +531,19 @@ export async function releaseDocumentBinary({ id, userId }) {
     hasBinary: false,
     released: true,
   };
+}
+
+/**
+ * 查詢單一文件的文字切片與時間戳記列表 (多租戶隔離)
+ */
+export async function getDocumentChunks({ id, userId }) {
+  await getDocumentById({ id, userId });
+  const sql = `
+    SELECT id, chunk_index, content, source_location, page_number, timestamp_seconds
+    FROM document_chunks
+    WHERE document_id = $1 AND user_id = $2
+    ORDER BY chunk_index ASC;
+  `;
+  const res = await query(sql, [id, userId]);
+  return res.rows;
 }
