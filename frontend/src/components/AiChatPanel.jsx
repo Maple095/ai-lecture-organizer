@@ -130,9 +130,12 @@ export default function AiChatPanel({
   async function handleQuickUpload(e) {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 10 * 1024 * 1024) {
+    const lowerName = file.name.toLowerCase();
+    const isMedia = ['.mp4', '.webm', '.mp3', '.m4a'].some((ext) => lowerName.endsWith(ext));
+    const maxBytes = isMedia ? 25 * 1024 * 1024 : 10 * 1024 * 1024;
+    if (file.size > maxBytes) {
       setUploadStage('error');
-      setUploadMsg('檔案大小不可超過 10MB');
+      setUploadMsg(isMedia ? '影片／音訊檔案大小不可超過 25MB' : '檔案大小不可超過 10MB');
       e.target.value = '';
       return;
     }
@@ -610,7 +613,7 @@ export default function AiChatPanel({
               <input
                 ref={fileInputRef}
                 type="file"
-                accept=".pdf,.docx,.xlsx,.pptx,.txt,.md,.csv,.png,.jpg,.jpeg,.webp"
+                accept=".pdf,.docx,.xlsx,.pptx,.txt,.md,.csv,.png,.jpg,.jpeg,.webp,.mp4,.webm,.mp3,.m4a,video/mp4,video/webm,audio/*"
                 onChange={handleQuickUpload}
                 style={{ display: 'none' }}
               />

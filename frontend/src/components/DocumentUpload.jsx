@@ -19,15 +19,23 @@ export default function DocumentUpload({ onUploadSuccess, courses = [], selected
     }
   }, [selectedCourseId]);
 
-  const allowedFormats = ['.pdf', '.docx', '.xlsx', '.pptx', '.txt', '.md', '.csv', '.png', '.jpg'];
+  const allowedFormats = [
+    '.pdf', '.docx', '.xlsx', '.pptx', '.txt', '.md', '.csv',
+    '.png', '.jpg', '.jpeg', '.webp',
+    '.mp4', '.webm', '.mp3', '.m4a', 'video/mp4', 'video/webm', 'audio/*'
+  ];
+  const mediaExtensions = ['.mp4', '.webm', '.mp3', '.m4a'];
 
   function handleFileChange(e) {
     setError(null);
     setSuccessMsg('');
     if (e.target.files && e.target.files[0]) {
       const selected = e.target.files[0];
-      if (selected.size > 10 * 1024 * 1024) {
-        setError('檔案大小不可超過 10MB');
+      const lowerName = selected.name.toLowerCase();
+      const isMedia = mediaExtensions.some((ext) => lowerName.endsWith(ext));
+      const maxBytes = isMedia ? 25 * 1024 * 1024 : 10 * 1024 * 1024;
+      if (selected.size > maxBytes) {
+        setError(isMedia ? '影片／音訊檔案大小不可超過 25MB' : '檔案大小不可超過 10MB');
         return;
       }
       setFile(selected);
@@ -120,7 +128,7 @@ export default function DocumentUpload({ onUploadSuccess, courses = [], selected
         📤 上傳講義或教材文件
       </h3>
       <p style={{ fontSize: '0.8125rem', color: 'var(--text-muted)', marginBottom: '1rem' }}>
-        支援格式：PDF、Word (.docx)、Excel (.xlsx)、PPT (.pptx)、CSV、TXT、Markdown、圖片 (單檔上限 10MB)
+        支援格式：PDF、Word (.docx)、Excel (.xlsx)、PPT (.pptx)、CSV、TXT、Markdown、圖片（上限 10MB）、影片／音訊（.mp4、.webm、.mp3、.m4a，上限 25MB）
       </p>
 
       {error && (
