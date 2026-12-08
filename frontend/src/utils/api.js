@@ -47,3 +47,20 @@ export function getDocumentActionUrl(documentId, action = 'preview', hash = '') 
   const urlWithToken = token ? `${base}?token=${encodeURIComponent(token)}` : base;
   return hash ? `${urlWithToken}${hash}` : urlWithToken;
 }
+
+/**
+ * 判斷講義是否為支援線上播放與時間戳記跳轉的本機影片／音訊檔案
+ */
+export function isVideoDocument(doc) {
+  if (!doc) return false;
+  const ext = (doc.file_extension || '').toLowerCase();
+  const mime = (doc.mime_type || '').toLowerCase();
+  return (
+    ext === '.mp4' ||
+    ext === '.webm' ||
+    ext === '.mp3' ||
+    ext === '.m4a' ||
+    mime.startsWith('video/') ||
+    mime.startsWith('audio/')
+  );
+}

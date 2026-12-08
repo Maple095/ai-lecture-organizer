@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { isVideoDocument } from './VideoImportModal';
-import { apiFetch, getDocumentActionUrl } from '../utils/api';
+import { apiFetch, getDocumentActionUrl, isVideoDocument } from '../utils/api';
 
 export default function DocumentList({
   refreshTrigger,

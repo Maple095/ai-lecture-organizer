@@ -3,9 +3,8 @@ import MarkdownRenderer from './MarkdownRenderer';
 import InteractiveQuizCard from './InteractiveQuizCard';
 import InteractiveFlashcard from './InteractiveFlashcard';
 import RightPreviewDrawer from './RightPreviewDrawer';
-import { isVideoDocument } from './VideoImportModal';
 import { readStoredAiSettings } from './AiSettingsModal';
-import { apiFetch } from '../utils/api';
+import { apiFetch, isVideoDocument } from '../utils/api';
 
 const QUICK_PROMPTS = [
   { icon: '📝', label: '條列本章核心重點', prompt: '請條列整理目前講義的核心重點與主要脈絡。', mode: 'ask' },
@@ -511,10 +510,7 @@ export default function AiChatPanel({
       pageNumber: citation.pageNumber,
       snippet: citation.snippet,
       sourceLocation: citation.sourceLocation,
-      youtubeVideoId: matchedDoc?.youtube_video_id || matchedDoc?.video_id,
-      externalUrl: matchedDoc?.external_url || matchedDoc?.source_url,
       mimeType: matchedDoc?.mime_type,
-      sourceType: matchedDoc?.source_type,
       startSeconds: citation.sourceLocation?.startSeconds ?? 0,
     });
   }
@@ -525,9 +521,6 @@ export default function AiChatPanel({
       return isVideoDocument({
         file_extension: c.fileExtension || doc?.file_extension,
         mime_type: doc?.mime_type,
-        source_type: doc?.source_type,
-        youtube_video_id: doc?.youtube_video_id || c.sourceLocation?.videoId,
-        external_url: doc?.external_url,
       });
     });
 
@@ -536,9 +529,6 @@ export default function AiChatPanel({
       : (previewState && isVideoDocument({
         file_extension: previewState.fileExtension,
         mime_type: previewState.mimeType,
-        source_type: previewState.sourceType,
-        youtube_video_id: previewState.youtubeVideoId,
-        external_url: previewState.externalUrl,
       }) ? documents.find((d) => d.id === previewState.documentId) : null)
       || documents.find((d) => isVideoDocument(d));
 
@@ -550,9 +540,6 @@ export default function AiChatPanel({
       filename: videoCitation?.filename || targetDoc?.original_filename || previewState?.filename,
       fileExtension: videoCitation?.fileExtension || targetDoc?.file_extension || previewState?.fileExtension,
       mimeType: targetDoc?.mime_type || previewState?.mimeType,
-      sourceType: targetDoc?.source_type || previewState?.sourceType,
-      youtubeVideoId: targetDoc?.youtube_video_id || targetDoc?.video_id || videoCitation?.sourceLocation?.videoId || previewState?.youtubeVideoId,
-      externalUrl: targetDoc?.external_url || targetDoc?.source_url || previewState?.externalUrl,
       sourceLocation: videoCitation?.sourceLocation || previewState?.sourceLocation,
       startSeconds: seconds,
       seekToken: Date.now(),
@@ -575,9 +562,6 @@ export default function AiChatPanel({
         filename: doc.original_filename,
         fileExtension: doc.file_extension,
         mimeType: doc.mime_type,
-        sourceType: doc.source_type,
-        youtubeVideoId: doc.youtube_video_id || doc.video_id,
-        externalUrl: doc.external_url || doc.source_url,
         startSeconds: 0,
       });
     } else if (type === 'summarize' && doc) {
@@ -661,9 +645,6 @@ export default function AiChatPanel({
                           filename: doc.original_filename,
                           fileExtension: doc.file_extension,
                           mimeType: doc.mime_type,
-                          sourceType: doc.source_type,
-                          youtubeVideoId: doc.youtube_video_id || doc.video_id,
-                          externalUrl: doc.external_url || doc.source_url,
                         })}
                         style={{
                           display: 'flex',

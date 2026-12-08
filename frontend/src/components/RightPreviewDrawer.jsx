@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { apiFetch, getDocumentActionUrl } from '../utils/api';
-import { extractYoutubeVideoId, isVideoDocument } from './VideoImportModal';
+import { apiFetch, getDocumentActionUrl, isVideoDocument } from '../utils/api';
 
 export function formatSecondsToTimestamp(sec) {
   const total = Math.max(0, Math.floor(Number(sec) || 0));
@@ -26,17 +25,9 @@ export default function RightPreviewDrawer({ previewState, onClose }) {
   const requestedStart = previewState?.startSeconds ?? sourceLocation?.startSeconds ?? 0;
   const seekToken = previewState?.seekToken ?? 0;
 
-  const youtubeId =
-    previewState?.youtubeVideoId ||
-    previewState?.videoId ||
-    sourceLocation?.videoId ||
-    extractYoutubeVideoId(previewState?.externalUrl || previewState?.sourceUrl || '');
-
-  const isVideo = Boolean(youtubeId) || isVideoDocument({
+  const isVideo = isVideoDocument({
     file_extension: fileExtension,
     mime_type: previewState?.mimeType,
-    source_type: previewState?.sourceType,
-    youtube_video_id: youtubeId,
   });
 
   useEffect(() => {
@@ -45,7 +36,7 @@ export default function RightPreviewDrawer({ previewState, onClose }) {
 
   // 本機影片精準跳轉秒數
   useEffect(() => {
-    if (!isVideo || youtubeId || !videoRef.current) return;
+    if (!isVideo || !videoRef.current) return;
     if (startSeconds >= 0) {
       try {
         videoRef.current.currentTime = startSeconds;
@@ -56,7 +47,7 @@ export default function RightPreviewDrawer({ previewState, onClose }) {
         // ignore seek error before metadata loads
       }
     }
-  }, [isVideo, youtubeId, startSeconds, seekToken]);
+  }, [isVideo, startSeconds, seekToken]);
 
   // 載入影片逐字稿段落
   useEffect(() => {
@@ -101,14 +92,10 @@ export default function RightPreviewDrawer({ previewState, onClose }) {
     ? `${basePreviewUrl}${isPptx ? `#slide-${pageNum}` : `#page=${pageNum}`}`
     : basePreviewUrl;
 
-  const youtubeEmbedUrl = youtubeId
-    ? `https://www.youtube.com/embed/${youtubeId}?autoplay=${seekToken > 0 ? 1 : 0}&start=${startSeconds}`
-    : '';
-
   function handleJumpToSeconds(sec) {
     const clean = Math.max(0, Math.floor(Number(sec) || 0));
     setStartSeconds(clean);
-    if (!youtubeId && videoRef.current) {
+    if (videoRef.current) {
       videoRef.current.currentTime = clean;
       videoRef.current.play().catch(() => {});
     }
@@ -166,7 +153,7 @@ export default function RightPreviewDrawer({ previewState, onClose }) {
 
         <div style={{ display: 'flex', gap: '0.35rem', flexShrink: 0, alignItems: 'center' }}>
           <a
-            href={youtubeId ? `https://www.youtube.com/watch?v=${youtubeId}&t=${startSeconds}s` : targetUrl}
+            href={targetUrl}
             target="_blank"
             rel="noopener noreferrer"
             className="secondary"
@@ -226,30 +213,17 @@ export default function RightPreviewDrawer({ previewState, onClose }) {
         <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'hidden' }}>
           {/* 頂部影片播放器 */}
           <div style={{ padding: '0.75rem 1rem', borderBottom: '1px solid var(--border-color)', backgroundColor: 'var(--surface-muted)' }}>
-            {youtubeId ? (
-              <div style={{ position: 'relative', width: '100%', paddingBottom: '56.25%', borderRadius: '8px', overflow: 'hidden', backgroundColor: '#000' }}>
-                <iframe
-                  key={youtubeEmbedUrl}
-                  src={youtubeEmbedUrl}
-                  title={filename || 'YouTube 影片播放器'}
-                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                  allowFullScreen
-                  style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', border: 'none' }}
-                />
-              </div>
-            ) : (
-              <video
-                ref={videoRef}
-                controls
-                src={basePreviewUrl}
-                onLoadedMetadata={() => {
-                  if (videoRef.current && startSeconds > 0) {
-                    videoRef.current.currentTime = startSeconds;
-                  }
-                }}
-                style={{ width: '100%', borderRadius: '8px', backgroundColor: '#000', maxHeight: '240px' }}
-              />
-            )}
+            <video
+              ref={videoRef}
+              controls
+              src={basePreviewUrl}
+              onLoadedMetadata={() => {
+                if (videoRef.current && startSeconds > 0) {
+                  videoRef.current.currentTime = startSeconds;
+                }
+              }}
+              style={{ width: '100%', borderRadius: '8px', backgroundColor: '#000', maxHeight: '240px' }}
+            />
           </div>
 
           {/* 完整逐字稿段落列表 */}

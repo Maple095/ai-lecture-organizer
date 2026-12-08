@@ -18,7 +18,6 @@ import {
   MAX_FILE_SIZE_BYTES
 } from '../services/documentService.js';
 import { processDocument } from '../services/pipelineService.js';
-import { importYoutubeVideo } from '../services/videoService.js';
 import { storageAdapter } from '../storage/index.js';
 import { successResponse, errorResponse } from '../utils/response.js';
 import { config } from '../config/index.js';
@@ -98,28 +97,6 @@ router.post('/upload', handleSingleUpload, async (req, res, next) => {
     }
 
     return successResponse(res, document, 201, '檔案上傳成功，已持久化保存');
-  } catch (err) {
-    if (err.status) {
-      return errorResponse(res, err.code, err.message, err.status);
-    }
-    next(err);
-  }
-});
-
-/**
- * @route POST /api/documents/video-url
- * @desc 匯入 YouTube 影片連結並擷取字幕建立時間戳記索引 (必須排在 /:id 路由之前)
- */
-router.post('/video-url', async (req, res, next) => {
-  try {
-    const { url, courseId, tags } = req.body || {};
-    const result = await importYoutubeVideo({
-      userId: req.user.id,
-      url,
-      courseId: courseId || null,
-      tags: tags || [],
-    });
-    return successResponse(res, result, 201, 'YouTube 影片字幕擷取與索引建立完成');
   } catch (err) {
     if (err.status) {
       return errorResponse(res, err.code, err.message, err.status);
