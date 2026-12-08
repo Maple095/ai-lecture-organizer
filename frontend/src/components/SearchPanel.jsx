@@ -130,7 +130,7 @@ export default function SearchPanel() {
                     padding: '0.875rem 1rem',
                     border: '1px solid var(--border-color)',
                     borderRadius: 'var(--radius)',
-                    backgroundColor: '#fafafa',
+                    backgroundColor: 'var(--surface-muted)',
                   }}
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem', flexWrap: 'wrap', gap: '0.5rem' }}>
@@ -166,14 +166,14 @@ export default function SearchPanel() {
 
                   <p style={{
                     fontSize: '0.85rem',
-                    color: '#334155',
+                    color: 'var(--text-main)',
                     lineHeight: '1.6',
                     whiteSpace: 'pre-wrap',
                     wordBreak: 'break-word',
-                    backgroundColor: 'white',
+                    backgroundColor: 'var(--bg-surface)',
                     padding: '0.625rem 0.75rem',
                     borderRadius: '4px',
-                    border: '1px solid #edf2f7'
+                    border: '1px solid var(--border-color)'
                   }}>
                     {item.content}
                   </p>

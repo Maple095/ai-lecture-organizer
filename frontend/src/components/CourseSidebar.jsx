@@ -115,9 +115,9 @@ export default function CourseSidebar({
     cursor: 'pointer',
     fontSize: '0.85rem',
     fontWeight: isActive ? 600 : 500,
-    backgroundColor: isActive ? '#eff6ff' : 'transparent',
+    backgroundColor: isActive ? 'var(--primary-light)' : 'transparent',
     color: isActive ? 'var(--primary)' : 'var(--text-main)',
-    border: isActive ? '1px solid #bfdbfe' : '1px solid transparent',
+    border: isActive ? '1px solid var(--primary-border)' : '1px solid var(--border-color)',
   });
 
   return (
@@ -140,7 +140,7 @@ export default function CourseSidebar({
         <form
           onSubmit={handleSaveCourse}
           style={{
-            backgroundColor: '#f8fafc',
+            backgroundColor: 'var(--surface-muted)',
             border: '1px solid var(--border-color)',
             borderRadius: 'var(--radius)',
             padding: '0.85rem',
@@ -192,8 +192,8 @@ export default function CourseSidebar({
                     height: '20px',
                     borderRadius: '50%',
                     backgroundColor: c,
-                    border: color === c ? '2px solid #0f172a' : '2px solid #ffffff',
-                    boxShadow: '0 0 0 1px #cbd5e1',
+                    border: color === c ? '2px solid var(--text-main)' : '2px solid var(--surface-color)',
+                    boxShadow: '0 0 0 1px var(--border-color)',
                     padding: 0,
                     cursor: 'pointer',
                   }}
@@ -249,8 +249,9 @@ export default function CourseSidebar({
               </span>
               <span style={{
                 fontSize: '0.72rem',
-                backgroundColor: '#e2e8f0',
-                color: '#334155',
+                backgroundColor: 'var(--surface-muted)',
+                color: 'var(--text-main)',
+                border: '1px solid var(--border-color)',
                 padding: '0.05rem 0.4rem',
                 borderRadius: '9999px',
               }}>

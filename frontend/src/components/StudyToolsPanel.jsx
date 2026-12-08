@@ -166,7 +166,8 @@ export default function StudyToolsPanel({ courses = [] }) {
               borderRadius: '6px',
               border: '1px solid var(--border-color)',
               fontSize: '0.85rem',
-              backgroundColor: '#ffffff',
+              backgroundColor: 'var(--bg-input)',
+              color: 'var(--text-main)',
             }}
           >
             <option value="all">全部已上傳講義</option>
@@ -184,7 +185,8 @@ export default function StudyToolsPanel({ courses = [] }) {
                 borderRadius: '6px',
                 border: '1px solid var(--border-color)',
                 fontSize: '0.85rem',
-                backgroundColor: '#ffffff',
+                backgroundColor: 'var(--bg-input)',
+              color: 'var(--text-main)',
               }}
             >
               <option value="">-- 請選擇課程 --</option>
@@ -204,7 +206,8 @@ export default function StudyToolsPanel({ courses = [] }) {
                 borderRadius: '6px',
                 border: '1px solid var(--border-color)',
                 fontSize: '0.85rem',
-                backgroundColor: '#ffffff',
+                backgroundColor: 'var(--bg-input)',
+              color: 'var(--text-main)',
               }}
             >
               <option value="">-- 請選擇講義 --</option>
@@ -231,8 +234,8 @@ export default function StudyToolsPanel({ courses = [] }) {
 
         {error && (
           <div style={{
-            backgroundColor: '#fef2f2',
-            border: '1px solid #fecaca',
+            backgroundColor: 'var(--danger-bg)',
+            border: '1px solid var(--danger)',
             color: 'var(--danger)',
             padding: '0.6rem 0.75rem',
             borderRadius: '6px',
@@ -303,8 +306,8 @@ export default function StudyToolsPanel({ courses = [] }) {
                     borderRadius: '6px',
                     fontSize: '0.8rem',
                     cursor: 'pointer',
-                    backgroundColor: activeNote?.id === n.id ? '#eff6ff' : '#f8fafc',
-                    border: activeNote?.id === n.id ? '1px solid #93c5fd' : '1px solid var(--border-color)',
+                    backgroundColor: activeNote?.id === n.id ? 'var(--primary-light)' : 'var(--surface-muted)',
+                    border: activeNote?.id === n.id ? '1px solid var(--primary-border)' : '1px solid var(--border-color)',
                     fontWeight: activeNote?.id === n.id ? 600 : 400,
                   }}
                 >
@@ -325,7 +328,7 @@ export default function StudyToolsPanel({ courses = [] }) {
           {activeNote && (
             <div style={{
               padding: '1rem 1.25rem',
-              backgroundColor: '#f8fafc',
+              backgroundColor: 'var(--surface-muted)',
               borderRadius: 'var(--radius)',
               border: '1px solid var(--border-color)',
             }}>

@@ -332,8 +332,8 @@ export default function AiSettingsModal({ isOpen, onClose, onSaved }) {
                       padding: '0.2rem 0.55rem',
                       fontSize: '0.74rem',
                       borderRadius: '9999px',
-                      backgroundColor: model.trim() === m ? 'var(--primary)' : 'var(--surface-muted)',
-                      color: model.trim() === m ? '#ffffff' : 'var(--text-main)',
+                      backgroundColor: model.trim() === m ? 'var(--user-bubble-bg)' : 'var(--surface-muted)',
+                      color: model.trim() === m ? 'var(--user-bubble-text)' : 'var(--text-main)',
                       border: '1px solid var(--border-color)',
                     }}
                   >

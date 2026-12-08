@@ -176,15 +176,15 @@ export default function DocumentList({
   function getStatusBadge(status, progress) {
     switch (status) {
       case 'completed':
-        return <span style={{ backgroundColor: '#dcfce7', color: '#15803d', padding: '0.2rem 0.5rem', borderRadius: '4px', fontSize: '0.75rem', fontWeight: 600 }}>已就緒</span>;
+        return <span style={{ backgroundColor: 'var(--success-bg)', color: 'var(--success)', padding: '0.2rem 0.5rem', borderRadius: '4px', fontSize: '0.75rem', fontWeight: 600 }}>已就緒</span>;
       case 'processing':
-        return <span style={{ backgroundColor: '#fef3c7', color: '#b45309', padding: '0.2rem 0.5rem', borderRadius: '4px', fontSize: '0.75rem', fontWeight: 600 }}>解析中{typeof progress === 'number' && progress > 0 ? ` ${progress}%` : ''}</span>;
+        return <span style={{ backgroundColor: 'var(--warning-bg)', color: 'var(--warning)', padding: '0.2rem 0.5rem', borderRadius: '4px', fontSize: '0.75rem', fontWeight: 600 }}>解析中{typeof progress === 'number' && progress > 0 ? ` ${progress}%` : ''}</span>;
       case 'failed':
-        return <span style={{ backgroundColor: '#fee2e2', color: '#b91c1c', padding: '0.2rem 0.5rem', borderRadius: '4px', fontSize: '0.75rem', fontWeight: 600 }}>解析失敗</span>;
+        return <span style={{ backgroundColor: 'var(--danger-bg)', color: 'var(--danger)', padding: '0.2rem 0.5rem', borderRadius: '4px', fontSize: '0.75rem', fontWeight: 600 }}>解析失敗</span>;
       case 'cancelled':
-        return <span style={{ backgroundColor: '#f1f5f9', color: '#475569', padding: '0.2rem 0.5rem', borderRadius: '4px', fontSize: '0.75rem', fontWeight: 600 }}>已取消</span>;
+        return <span style={{ backgroundColor: 'var(--surface-muted)', color: 'var(--text-muted)', padding: '0.2rem 0.5rem', borderRadius: '4px', fontSize: '0.75rem', fontWeight: 600 }}>已取消</span>;
       default:
-        return <span style={{ backgroundColor: '#e0f2fe', color: '#0369a1', padding: '0.2rem 0.5rem', borderRadius: '4px', fontSize: '0.75rem', fontWeight: 600 }}>等待處理 (pending)</span>;
+        return <span style={{ backgroundColor: 'var(--primary-light)', color: 'var(--primary)', padding: '0.2rem 0.5rem', borderRadius: '4px', fontSize: '0.75rem', fontWeight: 600 }}>等待處理 (pending)</span>;
     }
   }
 
@@ -208,7 +208,7 @@ export default function DocumentList({
           gap: '0.5rem',
           marginBottom: '1rem',
           padding: '0.75rem',
-          backgroundColor: '#f8fafc',
+          backgroundColor: 'var(--surface-muted)',
           borderRadius: 'var(--radius)',
           border: '1px solid var(--border-color)',
           alignItems: 'center',
@@ -235,7 +235,8 @@ export default function DocumentList({
             borderRadius: '6px',
             border: '1px solid var(--border-color)',
             fontSize: '0.825rem',
-            backgroundColor: '#ffffff',
+            backgroundColor: 'var(--bg-input)',
+            color: 'var(--text-main)',
           }}
         >
           <option value="">所有標籤</option>
@@ -254,7 +255,8 @@ export default function DocumentList({
             borderRadius: '6px',
             border: '1px solid var(--border-color)',
             fontSize: '0.825rem',
-            backgroundColor: '#ffffff',
+            backgroundColor: 'var(--bg-input)',
+            color: 'var(--text-main)',
           }}
         >
           <option value="created_at:DESC">最新上傳</option>
@@ -313,8 +315,9 @@ export default function DocumentList({
                           fontSize: '0.72rem',
                           padding: '0.1rem 0.45rem',
                           borderRadius: '9999px',
-                          backgroundColor: '#f1f5f9',
-                          color: '#334155',
+                          backgroundColor: 'var(--surface-muted)',
+                          color: 'var(--text-main)',
+                          border: '1px solid var(--border-color)',
                         }}>
                           <span style={{
                             width: '7px',
@@ -326,12 +329,12 @@ export default function DocumentList({
                           {doc.course_name || '未分類'}
                         </span>
                         {doc.page_count ? (
-                          <span style={{ fontSize: '0.72rem', padding: '0.1rem 0.45rem', borderRadius: '9999px', backgroundColor: '#f1f5f9', color: '#334155' }}>
+                          <span style={{ fontSize: '0.72rem', padding: '0.1rem 0.45rem', borderRadius: '9999px', backgroundColor: 'var(--surface-muted)', color: 'var(--text-main)', border: '1px solid var(--border-color)' }}>
                             {doc.page_count} {doc.file_extension === '.pptx' ? '張投影片' : '頁'}
                           </span>
                         ) : null}
                         {doc.ocr_used ? (
-                          <span style={{ fontSize: '0.72rem', padding: '0.1rem 0.45rem', borderRadius: '9999px', backgroundColor: '#fef3c7', color: '#b45309' }} title="此文件為掃描/圖片，已使用 OCR 辨識文字">
+                          <span style={{ fontSize: '0.72rem', padding: '0.1rem 0.45rem', borderRadius: '9999px', backgroundColor: 'var(--warning-bg)', color: 'var(--warning)' }} title="此文件為掃描/圖片，已使用 OCR 辨識文字">
                             OCR
                           </span>
                         ) : null}
@@ -345,9 +348,9 @@ export default function DocumentList({
                               fontSize: '0.72rem',
                               padding: '0.1rem 0.45rem',
                               borderRadius: '9999px',
-                              backgroundColor: selectedTag === tag ? '#dbeafe' : '#eff6ff',
-                              color: '#1d4ed8',
-                              border: '1px solid #bfdbfe',
+                              backgroundColor: selectedTag === tag ? 'var(--primary)' : 'var(--primary-light)',
+                              color: selectedTag === tag ? 'var(--user-bubble-text)' : 'var(--primary)',
+                              border: '1px solid var(--primary-border)',
                               cursor: 'pointer',
                             }}
                           >
@@ -376,7 +379,7 @@ export default function DocumentList({
                           style={{
                             fontSize: '0.75rem',
                             padding: '0.25rem 0.5rem',
-                            backgroundColor: '#f8fafc',
+                            backgroundColor: 'var(--surface-muted)',
                             color: 'var(--text-main)',
                             border: '1px solid var(--border-color)',
                             borderRadius: '4px',
@@ -425,9 +428,9 @@ export default function DocumentList({
                           style={{
                             fontSize: '0.75rem',
                             padding: '0.25rem 0.5rem',
-                            backgroundColor: '#f0fdf4',
-                            color: '#15803d',
-                            border: '1px solid #bbf7d0',
+                            backgroundColor: 'var(--success-bg)',
+                            color: 'var(--success)',
+                            border: '1px solid var(--success)',
                             borderRadius: '4px',
                             fontWeight: 500,
                             cursor: 'pointer'
@@ -442,7 +445,7 @@ export default function DocumentList({
                           style={{
                             fontSize: '0.75rem',
                             padding: '0.25rem 0.5rem',
-                            backgroundColor: '#fef2f2',
+                            backgroundColor: 'var(--danger-bg)',
                             color: 'var(--danger)',
                             border: 'none',
                             borderRadius: '4px',
@@ -455,7 +458,7 @@ export default function DocumentList({
                     </td>
                   </tr>
                   {editingDocId === doc.id && (
-                    <tr style={{ borderBottom: '1px solid var(--border-color)', backgroundColor: '#f8fafc' }}>
+                    <tr style={{ borderBottom: '1px solid var(--border-color)', backgroundColor: 'var(--surface-muted)' }}>
                       <td colSpan={6} style={{ padding: '0.65rem 0.75rem' }}>
                         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'center' }}>
                           <select
@@ -466,7 +469,8 @@ export default function DocumentList({
                               borderRadius: '6px',
                               border: '1px solid var(--border-color)',
                               fontSize: '0.8rem',
-                              backgroundColor: '#ffffff',
+                              backgroundColor: 'var(--bg-input)',
+            color: 'var(--text-main)',
                             }}
                           >
                             <option value="">未分類</option>

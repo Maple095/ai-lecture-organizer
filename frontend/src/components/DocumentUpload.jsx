@@ -125,8 +125,8 @@ export default function DocumentUpload({ onUploadSuccess, courses = [], selected
 
       {error && (
         <div style={{
-          backgroundColor: '#fef2f2',
-          border: '1px solid #fecaca',
+          backgroundColor: 'var(--danger-bg)',
+          border: '1px solid var(--danger)',
           color: 'var(--danger)',
           padding: '0.625rem 0.75rem',
           borderRadius: 'var(--radius)',
@@ -165,8 +165,8 @@ export default function DocumentUpload({ onUploadSuccess, courses = [], selected
 
       {successMsg && (
         <div style={{
-          backgroundColor: '#f0fdf4',
-          border: '1px solid #bbf7d0',
+          backgroundColor: 'var(--success-bg)',
+          border: '1px solid var(--success)',
           color: 'var(--success)',
           padding: '0.625rem 0.75rem',
           borderRadius: 'var(--radius)',
@@ -183,7 +183,7 @@ export default function DocumentUpload({ onUploadSuccess, courses = [], selected
           borderRadius: 'var(--radius)',
           padding: '1.5rem',
           textAlign: 'center',
-          backgroundColor: '#fafafa',
+          backgroundColor: 'var(--surface-muted)',
           cursor: 'pointer'
         }}
         onClick={() => fileInputRef.current?.click()}
@@ -218,7 +218,8 @@ export default function DocumentUpload({ onUploadSuccess, courses = [], selected
                 borderRadius: 'var(--radius)',
                 border: '1px solid var(--border-color)',
                 fontSize: '0.85rem',
-                backgroundColor: '#ffffff',
+                backgroundColor: 'var(--bg-input)',
+                color: 'var(--text-main)',
               }}
             >
               <option value="">未分類</option>

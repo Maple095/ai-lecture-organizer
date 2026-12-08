@@ -847,9 +847,9 @@ export default function AiChatPanel({
                         backgroundColor: msg.isError
                           ? 'var(--warning-bg)'
                           : isUser
-                            ? 'var(--primary)'
+                            ? 'var(--user-bubble-bg)'
                             : 'var(--surface-color)',
-                        color: isUser ? '#ffffff' : 'var(--text-main)',
+                        color: isUser ? 'var(--user-bubble-text)' : 'var(--text-main)',
                         border: msg.isError
                           ? '1px solid var(--warning)'
                           : isUser

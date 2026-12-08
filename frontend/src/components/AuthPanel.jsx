@@ -152,7 +152,7 @@ export default function AuthPanel({ onSuccess, embedded = false }) {
         <div style={{
           display: 'grid',
           gridTemplateColumns: '1fr 1fr',
-          backgroundColor: '#f1f5f9',
+          backgroundColor: 'var(--surface-muted)',
           padding: '0.25rem',
           borderRadius: 'var(--radius)',
           marginBottom: '1.25rem',
@@ -166,7 +166,7 @@ export default function AuthPanel({ onSuccess, embedded = false }) {
               border: 'none',
               fontWeight: 600,
               fontSize: '0.875rem',
-              backgroundColor: !isRegister ? '#ffffff' : 'transparent',
+              backgroundColor: !isRegister ? 'var(--bg-surface)' : 'transparent',
               color: !isRegister ? 'var(--primary)' : 'var(--text-muted)',
               boxShadow: !isRegister ? 'var(--shadow-sm)' : 'none',
             }}
@@ -182,7 +182,7 @@ export default function AuthPanel({ onSuccess, embedded = false }) {
               border: 'none',
               fontWeight: 600,
               fontSize: '0.875rem',
-              backgroundColor: isRegister ? '#ffffff' : 'transparent',
+              backgroundColor: isRegister ? 'var(--bg-surface)' : 'transparent',
               color: isRegister ? 'var(--primary)' : 'var(--text-muted)',
               boxShadow: isRegister ? 'var(--shadow-sm)' : 'none',
             }}
@@ -223,8 +223,8 @@ export default function AuthPanel({ onSuccess, embedded = false }) {
 
       {localError && (
         <div style={{
-          backgroundColor: '#fef2f2',
-          border: '1px solid #fecaca',
+          backgroundColor: 'var(--danger-bg)',
+          border: '1px solid var(--danger)',
           color: 'var(--danger)',
           padding: '0.625rem 0.75rem',
           borderRadius: 'var(--radius)',
@@ -238,9 +238,9 @@ export default function AuthPanel({ onSuccess, embedded = false }) {
 
       {infoMessage && (
         <div style={{
-          backgroundColor: '#f0fdf4',
-          border: '1px solid #bbf7d0',
-          color: '#15803d',
+          backgroundColor: 'var(--success-bg)',
+          border: '1px solid var(--success)',
+          color: 'var(--success)',
           padding: '0.625rem 0.75rem',
           borderRadius: 'var(--radius)',
           fontSize: '0.825rem',
