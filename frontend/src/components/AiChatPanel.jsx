@@ -3,7 +3,6 @@ import MarkdownRenderer from './MarkdownRenderer';
 import InteractiveQuizCard from './InteractiveQuizCard';
 import InteractiveFlashcard from './InteractiveFlashcard';
 import RightPreviewDrawer from './RightPreviewDrawer';
-import StorageUsageBar from './StorageUsageBar';
 import { readStoredAiSettings } from './AiSettingsModal';
 import { apiFetch } from '../utils/api';
 
@@ -66,7 +65,6 @@ export default function AiChatPanel({
   const [previewState, setPreviewState] = useState(null);
   const [copiedIdx, setCopiedIdx] = useState(null);
   const [savedNoteIdx, setSavedNoteIdx] = useState(null);
-  const [storageRefresh, setStorageRefresh] = useState(0);
 
   const abortControllerRef = useRef(null);
   const chatBottomRef = useRef(null);
@@ -148,7 +146,6 @@ export default function AiChatPanel({
 
       setUploadStage('processing');
       setUploadMsg('文字擷取 / OCR 辨識中...');
-      setStorageRefresh((n) => n + 1);
       await loadDocuments();
       if (onDocumentsChanged) onDocumentsChanged();
 
@@ -196,7 +193,6 @@ export default function AiChatPanel({
         setDocuments((prev) => prev.filter((d) => d.id !== doc.id));
         setCheckedDocIds((prev) => prev.filter((id) => id !== doc.id));
         if (previewState?.documentId === doc.id) setPreviewState(null);
-        setStorageRefresh((n) => n + 1);
         if (onDocumentsChanged) onDocumentsChanged();
       }
     } catch {
@@ -214,7 +210,6 @@ export default function AiChatPanel({
       if (res.ok && json.success) {
         setDocuments((prev) => prev.map((d) => (d.id === docId ? { ...d, hasBinary: false } : d)));
         setPreviewState((prev) => (prev && prev.documentId === docId ? { ...prev, hasBinary: false } : prev));
-        setStorageRefresh((n) => n + 1);
         if (onDocumentsChanged) onDocumentsChanged();
       } else {
         alert(json.error?.message || '釋放空間失敗');
@@ -744,9 +739,6 @@ export default function AiChatPanel({
               )}
             </div>
           </div>
-
-          {/* 側邊欄底部：1GB 資料庫空間用量條 */}
-          <StorageUsageBar compact refreshTrigger={storageRefresh} />
         </aside>
       )}
 

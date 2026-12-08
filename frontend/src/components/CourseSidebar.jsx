@@ -1,5 +1,4 @@
 import React, { useState } from 'react';
-import StorageUsageBar from './StorageUsageBar';
 import { apiFetch } from '../utils/api';
 
 const PRESET_COLORS = [
@@ -293,10 +292,6 @@ export default function CourseSidebar({
             </div>
           </div>
         ))}
-      </div>
-
-      <div style={{ marginTop: '0.85rem' }}>
-        <StorageUsageBar refreshTrigger={courses.length} />
       </div>
     </div>
   );
