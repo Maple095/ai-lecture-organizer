@@ -130,6 +130,25 @@ export default function DocumentList({
     }
   }
 
+  async function handleReleaseBinary(docId, filename) {
+    if (!window.confirm(`確定要釋放「${filename}」的原始檔空間嗎？\n\n釋放後將無法下載原始檔，但仍可正常進行 AI 問答、檢索與生成筆記。`)) {
+      return;
+    }
+
+    try {
+      const res = await apiFetch(`/api/documents/${docId}/release-binary`, { method: 'POST' });
+      const json = await res.json();
+      if (res.ok && json.success) {
+        setDocuments(prev => prev.map(d => (d.id === docId ? { ...d, hasBinary: false } : d)));
+        if (onDocumentsChanged) onDocumentsChanged();
+      } else {
+        alert(json.error?.message || '釋放空間失敗');
+      }
+    } catch (err) {
+      alert(`釋放空間時發生錯誤: ${err.message}`);
+    }
+  }
+
   async function handleDelete(id, filename) {
     if (!window.confirm(`確定要刪除講義「${filename}」嗎？此操作將同時刪除原始檔案與關聯內容。`)) {
       return;
@@ -367,6 +386,24 @@ export default function DocumentList({
                         >
                           分類/標籤
                         </button>
+                        {doc.hasBinary && (
+                          <button
+                            type="button"
+                            onClick={() => handleReleaseBinary(doc.id, doc.original_filename)}
+                            style={{
+                              fontSize: '0.75rem',
+                              padding: '0.25rem 0.5rem',
+                              backgroundColor: 'var(--warning-bg)',
+                              color: 'var(--warning)',
+                              border: '1px solid var(--warning)',
+                              borderRadius: '4px',
+                              cursor: 'pointer'
+                            }}
+                            title="釋放原始檔空間，保留 AI 問答與搜尋能力"
+                          >
+                            🧹 釋放原始檔空間
+                          </button>
+                        )}
                         <a
                           href={getDocumentActionUrl(doc.id, 'download')}
                           download

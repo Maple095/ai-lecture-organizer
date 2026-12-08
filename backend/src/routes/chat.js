@@ -2,15 +2,18 @@ import { Router } from 'express';
 import { requireAuth } from '../middlewares/auth.js';
 import {
   askQuestionWithRag,
+  streamQuestionWithRag,
   createChatSession,
   listChatSessions,
   getChatMessages,
   saveChatMessage,
   deleteChatSession,
   generateStudyNotes,
+  saveStudyNote,
   listStudyNotes,
   deleteStudyNote,
   generateQuiz,
+  generateFlashcards,
 } from '../services/aiService.js';
 
 function handleAiError(res, err, next) {
@@ -64,6 +67,102 @@ router.post('/ask', async (req, res, next) => {
       );
     }
     next(err);
+  }
+});
+
+/**
+ * @route POST /api/chat/ask/stream
+ * @desc RAG 問答 SSE 串流端點 (sources -> chunk -> done / error)
+ */
+router.post('/ask/stream', async (req, res) => {
+  const { question, content, sessionId: reqSessionId, documentId, documentIds, courseId, apiKey, baseUrl, model, aiConfig } = req.body || {};
+  const questionText = (question || content || '').trim();
+
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  if (typeof res.flushHeaders === 'function') {
+    res.flushHeaders();
+  }
+
+  const sendEvent = (event, data) => {
+    res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  };
+
+  if (!questionText) {
+    sendEvent('error', { code: 'EMPTY_QUESTION', message: '請輸入欲提問的問題' });
+    return res.end();
+  }
+
+  const resolvedApiKey = apiKey || aiConfig?.apiKey || null;
+  const resolvedBaseUrl = baseUrl || aiConfig?.baseUrl || null;
+  const resolvedModel = model || aiConfig?.model || null;
+
+  let citations = [];
+  let fullAnswer = '';
+  let lastModel = resolvedModel || null;
+
+  try {
+    let activeSessionId = reqSessionId || null;
+    if (!activeSessionId) {
+      const createdSession = await createChatSession({
+        userId: req.user.id,
+        title: questionText.slice(0, 28) + (questionText.length > 28 ? '...' : ''),
+        documentId: documentId || null,
+      });
+      activeSessionId = createdSession.id;
+    }
+
+    await saveChatMessage({
+      sessionId: activeSessionId,
+      userId: req.user.id,
+      role: 'user',
+      content: questionText,
+    });
+
+    for await (const item of streamQuestionWithRag({
+      userId: req.user.id,
+      question: questionText,
+      documentId,
+      documentIds,
+      courseId,
+      apiKey: resolvedApiKey,
+      baseUrl: resolvedBaseUrl,
+      model: resolvedModel,
+    })) {
+      if (item.type === 'sources') {
+        citations = item.citations || [];
+        sendEvent('sources', {
+          citations,
+          hasSufficientContext: item.hasSufficientContext,
+        });
+      } else if (item.type === 'chunk') {
+        fullAnswer += item.text;
+        if (item.model) lastModel = item.model;
+        sendEvent('chunk', { text: item.text });
+      }
+    }
+
+    const aiMessage = await saveChatMessage({
+      sessionId: activeSessionId,
+      userId: req.user.id,
+      role: 'assistant',
+      content: fullAnswer,
+      sourceChunks: citations,
+    });
+
+    sendEvent('done', {
+      sessionId: activeSessionId,
+      messageId: aiMessage.id,
+      model: lastModel,
+    });
+    return res.end();
+  } catch (err) {
+    sendEvent('error', {
+      code: err.code || (String(err.message || '').startsWith('MISSING_API_KEY') ? 'MISSING_API_KEY' : 'STREAM_ERROR'),
+      message: err.message || '串流生成失敗',
+    });
+    return res.end();
   }
 });
 
@@ -133,6 +232,102 @@ router.delete('/sessions/:sessionId', async (req, res, next) => {
       return errorResponse(res, err.code, err.message, err.status);
     }
     next(err);
+  }
+});
+
+/**
+ * @route POST /api/chat/ask/stream
+ * @desc RAG 問答 SSE 串流端點 (sources -> chunk -> done / error)
+ */
+router.post('/ask/stream', async (req, res) => {
+  const { question, content, sessionId: reqSessionId, documentId, documentIds, courseId, apiKey, baseUrl, model, aiConfig } = req.body || {};
+  const questionText = (question || content || '').trim();
+
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  if (typeof res.flushHeaders === 'function') {
+    res.flushHeaders();
+  }
+
+  const sendEvent = (event, data) => {
+    res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  };
+
+  if (!questionText) {
+    sendEvent('error', { code: 'EMPTY_QUESTION', message: '請輸入欲提問的問題' });
+    return res.end();
+  }
+
+  const resolvedApiKey = apiKey || aiConfig?.apiKey || null;
+  const resolvedBaseUrl = baseUrl || aiConfig?.baseUrl || null;
+  const resolvedModel = model || aiConfig?.model || null;
+
+  let citations = [];
+  let fullAnswer = '';
+  let lastModel = resolvedModel || null;
+
+  try {
+    let activeSessionId = reqSessionId || null;
+    if (!activeSessionId) {
+      const createdSession = await createChatSession({
+        userId: req.user.id,
+        title: questionText.slice(0, 28) + (questionText.length > 28 ? '...' : ''),
+        documentId: documentId || null,
+      });
+      activeSessionId = createdSession.id;
+    }
+
+    await saveChatMessage({
+      sessionId: activeSessionId,
+      userId: req.user.id,
+      role: 'user',
+      content: questionText,
+    });
+
+    for await (const item of streamQuestionWithRag({
+      userId: req.user.id,
+      question: questionText,
+      documentId,
+      documentIds,
+      courseId,
+      apiKey: resolvedApiKey,
+      baseUrl: resolvedBaseUrl,
+      model: resolvedModel,
+    })) {
+      if (item.type === 'sources') {
+        citations = item.citations || [];
+        sendEvent('sources', {
+          citations,
+          hasSufficientContext: item.hasSufficientContext,
+        });
+      } else if (item.type === 'chunk') {
+        fullAnswer += item.text;
+        if (item.model) lastModel = item.model;
+        sendEvent('chunk', { text: item.text });
+      }
+    }
+
+    const aiMessage = await saveChatMessage({
+      sessionId: activeSessionId,
+      userId: req.user.id,
+      role: 'assistant',
+      content: fullAnswer,
+      sourceChunks: citations,
+    });
+
+    sendEvent('done', {
+      sessionId: activeSessionId,
+      messageId: aiMessage.id,
+      model: lastModel,
+    });
+    return res.end();
+  } catch (err) {
+    sendEvent('error', {
+      code: err.code || (String(err.message || '').startsWith('MISSING_API_KEY') ? 'MISSING_API_KEY' : 'STREAM_ERROR'),
+      message: err.message || '串流生成失敗',
+    });
+    return res.end();
   }
 });
 
@@ -208,6 +403,26 @@ router.post('/study-notes', async (req, res, next) => {
 });
 
 /**
+ * @route POST /api/chat/notes
+ * @desc 直接將 AI 回覆存為學習筆記
+ */
+router.post('/notes', async (req, res, next) => {
+  try {
+    const { title, content, documentId, courseId } = req.body || {};
+    const note = await saveStudyNote({
+      userId: req.user.id,
+      title,
+      content,
+      documentId,
+      courseId,
+    });
+    return successResponse(res, { note }, 201, '已存入學習筆記');
+  } catch (err) {
+    return handleAiError(res, err, next);
+  }
+});
+
+/**
  * @route GET /api/chat/study-notes
  * @desc 取得使用者已保存的學習筆記清單
  */
@@ -254,6 +469,30 @@ router.post('/quiz', async (req, res, next) => {
       apiKey,
       baseUrl,
       model,
+    });
+    return successResponse(res, result, 200);
+  } catch (err) {
+    return handleAiError(res, err, next);
+  }
+});
+
+/**
+ * @route POST /api/chat/flashcards
+ * @desc 依據講義內容生成 AI 翻面學習記憶卡
+ */
+router.post('/flashcards', async (req, res, next) => {
+  try {
+    const { courseId, documentId, documentIds, topic, count, apiKey, baseUrl, model, aiConfig } = req.body || {};
+    const result = await generateFlashcards({
+      userId: req.user.id,
+      courseId,
+      documentId,
+      documentIds,
+      topic,
+      count,
+      apiKey: apiKey || aiConfig?.apiKey,
+      baseUrl: baseUrl || aiConfig?.baseUrl,
+      model: model || aiConfig?.model,
     });
     return successResponse(res, result, 200);
   } catch (err) {

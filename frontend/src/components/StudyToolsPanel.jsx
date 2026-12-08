@@ -1,5 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import MarkdownRenderer from './MarkdownRenderer';
+import InteractiveQuizCard from './InteractiveQuizCard';
+import InteractiveFlashcard from './InteractiveFlashcard';
 import { readStoredAiSettings } from './AiSettingsModal';
 import { apiFetch } from '../utils/api';
 
@@ -17,10 +19,9 @@ export default function StudyToolsPanel({ courses = [] }) {
   const [activeNote, setActiveNote] = useState(null);
   const [savedNotes, setSavedNotes] = useState([]);
 
-  // 5 題隨堂測驗狀態
+  // 5 題隨堂測驗與記憶卡狀態
   const [quizQuestions, setQuizQuestions] = useState([]);
-  const [answers, setAnswers] = useState({});
-  const [quizSubmitted, setQuizSubmitted] = useState(false);
+  const [flashcards, setFlashcards] = useState([]);
 
   useEffect(() => {
     async function loadInitial() {
@@ -100,8 +101,6 @@ export default function StudyToolsPanel({ courses = [] }) {
     setError('');
     try {
       setLoadingMode('quiz');
-      setQuizSubmitted(false);
-      setAnswers({});
       const res = await apiFetch('/api/chat/quiz', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -119,9 +118,33 @@ export default function StudyToolsPanel({ courses = [] }) {
     }
   }
 
-  const scoreCount = quizQuestions.reduce((acc, q, idx) => {
-    return acc + (answers[idx] === q.correctIndex ? 1 : 0);
-  }, 0);
+  async function handleGenerateFlashcards() {
+    if (loadingMode) return;
+    setError('');
+    try {
+      setLoadingMode('flashcards');
+      const res = await apiFetch('/api/chat/flashcards', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...buildRequestPayload(), count: 8 }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json.error?.message || '生成翻面記憶卡失敗');
+      }
+      setFlashcards(json.data.flashcards || []);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoadingMode('');
+    }
+  }
+
+  const currentScopeLabel = scopeType === 'course'
+    ? (courses.find((c) => c.id === selectedCourseId)?.name || '課程練習')
+    : scopeType === 'document'
+      ? (documents.find((d) => d.id === selectedDocumentId)?.original_filename || '講義練習')
+      : '全部講義';
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
@@ -239,133 +262,25 @@ export default function StudyToolsPanel({ courses = [] }) {
           >
             {loadingMode === 'quiz' ? '⏳ 正在命題中...' : '🎯 生成 5 題隨堂測驗'}
           </button>
+          <button
+            type="button"
+            className="secondary"
+            disabled={Boolean(loadingMode)}
+            onClick={handleGenerateFlashcards}
+            style={{ fontSize: '0.875rem', padding: '0.5rem 1rem', borderColor: 'var(--primary-border)', color: 'var(--primary)' }}
+          >
+            {loadingMode === 'flashcards' ? '⏳ 製作記憶卡中...' : '🃏 生成翻面記憶卡'}
+          </button>
         </div>
       </div>
 
-      {/* 互動式 5 題隨堂測驗區塊 */}
-      {quizQuestions.length > 0 && (
-        <div className="card">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
-            <h4 style={{ fontSize: '1.05rem', fontWeight: 700, color: 'var(--primary)', margin: 0 }}>
-              🎯 隨堂測驗 ({quizQuestions.length} 題)
-            </h4>
-            {quizSubmitted && (
-              <span style={{
-                padding: '0.25rem 0.75rem',
-                borderRadius: '9999px',
-                fontSize: '0.85rem',
-                fontWeight: 700,
-                backgroundColor: scoreCount >= 4 ? '#dcfce7' : '#fef3c7',
-                color: scoreCount >= 4 ? '#15803d' : '#b45309',
-              }}>
-                得分：{scoreCount} / {quizQuestions.length}
-              </span>
-            )}
-          </div>
-
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-            {quizQuestions.map((q, qIdx) => {
-              const userAns = answers[qIdx];
-              return (
-                <div
-                  key={qIdx}
-                  style={{
-                    padding: '0.9rem 1rem',
-                    borderRadius: 'var(--radius)',
-                    border: '1px solid var(--border-color)',
-                    backgroundColor: '#f8fafc',
-                  }}
-                >
-                  <div style={{ fontWeight: 600, fontSize: '0.92rem', marginBottom: '0.6rem' }}>
-                    {qIdx + 1}. {q.question}
-                  </div>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
-                    {q.options.map((opt, oIdx) => {
-                      const isSelected = userAns === oIdx;
-                      const isCorrect = q.correctIndex === oIdx;
-                      let bg = '#ffffff';
-                      let border = '#cbd5e1';
-                      if (quizSubmitted) {
-                        if (isCorrect) {
-                          bg = '#dcfce7';
-                          border = '#22c55e';
-                        } else if (isSelected && !isCorrect) {
-                          bg = '#fee2e2';
-                          border = '#ef4444';
-                        }
-                      } else if (isSelected) {
-                        bg = '#eff6ff';
-                        border = '#2563eb';
-                      }
-
-                      return (
-                        <label
-                          key={oIdx}
-                          style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: '0.5rem',
-                            padding: '0.45rem 0.65rem',
-                            borderRadius: '6px',
-                            backgroundColor: bg,
-                            border: `1px solid ${border}`,
-                            cursor: quizSubmitted ? 'default' : 'pointer',
-                            fontSize: '0.86rem',
-                          }}
-                        >
-                          <input
-                            type="radio"
-                            name={`quiz-${qIdx}`}
-                            checked={isSelected}
-                            disabled={quizSubmitted}
-                            onChange={() => setAnswers((prev) => ({ ...prev, [qIdx]: oIdx }))}
-                          />
-                          <span>{opt}</span>
-                        </label>
-                      );
-                    })}
-                  </div>
-
-                  {quizSubmitted && (
-                    <div style={{
-                      marginTop: '0.6rem',
-                      padding: '0.5rem 0.7rem',
-                      borderRadius: '6px',
-                      backgroundColor: '#ffffff',
-                      border: '1px solid #e2e8f0',
-                      fontSize: '0.82rem',
-                      color: '#334155',
-                    }}>
-                      <strong>解析：</strong>{q.explanation}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-
-          <div style={{ display: 'flex', gap: '0.6rem', marginTop: '1rem' }}>
-            {!quizSubmitted ? (
-              <button
-                type="button"
-                className="primary"
-                onClick={() => setQuizSubmitted(true)}
-                disabled={Object.keys(answers).length === 0}
-              >
-                批改並查看解析
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="secondary"
-                onClick={() => { setQuizSubmitted(false); setAnswers({}); }}
-              >
-                重新作答
-              </button>
-            )}
-          </div>
-        </div>
+      {/* 互動式翻面記憶卡 */}
+      {flashcards.length > 0 && (
+        <InteractiveFlashcard flashcards={flashcards} />
       )}
+
+      {/* 互動式 5 題隨堂測驗與錯題本 */}
+      <InteractiveQuizCard questions={quizQuestions} scopeLabel={currentScopeLabel} />
 
       {/* 學習筆記檢視與歷史清單 */}
       {(activeNote || savedNotes.length > 0) && (

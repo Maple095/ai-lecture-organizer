@@ -8,6 +8,8 @@ import {
   listDocuments,
   getDocumentById,
   getDocumentBinary,
+  getDatabaseStorageUsage,
+  releaseDocumentBinary,
   updateDocumentMetadata,
   deleteDocument,
   fixFilenameEncoding,
@@ -172,6 +174,38 @@ router.patch('/:id', async (req, res, next) => {
 });
 
 /**
+ * @route GET /api/documents/storage/usage
+ * @desc 監控 Render PostgreSQL 1GB 容量與使用者原始檔佔用空間
+ */
+router.get('/storage/usage', async (req, res, next) => {
+  try {
+    const usage = await getDatabaseStorageUsage(req.user.id);
+    return successResponse(res, usage, 200);
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * @route POST /api/documents/:id/release-binary
+ * @desc 釋放單筆講義原始二進位檔 (保留純文字切片與 AI 問答索引)
+ */
+router.post('/:id/release-binary', async (req, res, next) => {
+  try {
+    const result = await releaseDocumentBinary({
+      id: req.params.id,
+      userId: req.user.id,
+    });
+    return successResponse(res, result, 200, '已釋放原始檔案空間，純文字切片與 AI 問答功能完整保留');
+  } catch (err) {
+    if (err.status) {
+      return errorResponse(res, err.code, err.message, err.status);
+    }
+    next(err);
+  }
+});
+
+/**
  * @route GET /api/documents/:id
  * @desc 取得單一文件詳細資訊
  */
@@ -182,6 +216,38 @@ router.get('/:id', async (req, res, next) => {
       userId: req.user.id,
     });
     return successResponse(res, document, 200);
+  } catch (err) {
+    if (err.status) {
+      return errorResponse(res, err.code, err.message, err.status);
+    }
+    next(err);
+  }
+});
+
+/**
+ * @route GET /api/documents/storage/usage
+ * @desc 監控 Render PostgreSQL 1GB 容量與使用者原始檔佔用空間
+ */
+router.get('/storage/usage', async (req, res, next) => {
+  try {
+    const usage = await getDatabaseStorageUsage(req.user.id);
+    return successResponse(res, usage, 200);
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * @route POST /api/documents/:id/release-binary
+ * @desc 釋放單筆講義原始二進位檔 (保留純文字切片與 AI 問答索引)
+ */
+router.post('/:id/release-binary', async (req, res, next) => {
+  try {
+    const result = await releaseDocumentBinary({
+      id: req.params.id,
+      userId: req.user.id,
+    });
+    return successResponse(res, result, 200, '已釋放原始檔案空間，純文字切片與 AI 問答功能完整保留');
   } catch (err) {
     if (err.status) {
       return errorResponse(res, err.code, err.message, err.status);
@@ -215,6 +281,38 @@ router.get('/:id/download', async (req, res, next) => {
       return resolved.stream.pipe(res);
     }
     return res.send(resolved.buffer);
+  } catch (err) {
+    if (err.status) {
+      return errorResponse(res, err.code, err.message, err.status);
+    }
+    next(err);
+  }
+});
+
+/**
+ * @route GET /api/documents/storage/usage
+ * @desc 監控 Render PostgreSQL 1GB 容量與使用者原始檔佔用空間
+ */
+router.get('/storage/usage', async (req, res, next) => {
+  try {
+    const usage = await getDatabaseStorageUsage(req.user.id);
+    return successResponse(res, usage, 200);
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * @route POST /api/documents/:id/release-binary
+ * @desc 釋放單筆講義原始二進位檔 (保留純文字切片與 AI 問答索引)
+ */
+router.post('/:id/release-binary', async (req, res, next) => {
+  try {
+    const result = await releaseDocumentBinary({
+      id: req.params.id,
+      userId: req.user.id,
+    });
+    return successResponse(res, result, 200, '已釋放原始檔案空間，純文字切片與 AI 問答功能完整保留');
   } catch (err) {
     if (err.status) {
       return errorResponse(res, err.code, err.message, err.status);

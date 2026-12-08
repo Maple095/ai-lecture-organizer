@@ -79,6 +79,7 @@ export async function searchChunks({
   mode = 'or',
   courseId = null,
   documentId = null,
+  documentIds = null,
   limit = 20,
   offset = 0,
 }) {
@@ -115,6 +116,9 @@ export async function searchChunks({
   if (documentId) {
     params.push(documentId);
     scopeFilters += `\n      AND c.document_id = $${params.length}`;
+  } else if (Array.isArray(documentIds) && documentIds.length > 0) {
+    params.push(documentIds);
+    scopeFilters += `\n      AND c.document_id = ANY($${params.length}::uuid[])`;
   }
 
   params.push(l);
@@ -158,6 +162,7 @@ export async function getChunksByScope({
   userId,
   courseId = null,
   documentId = null,
+  documentIds = null,
   limit = 10,
 }) {
   const l = Math.min(30, Math.max(1, parseInt(limit, 10) || 10));
@@ -172,6 +177,9 @@ export async function getChunksByScope({
   if (documentId) {
     params.push(documentId);
     scopeFilters += `\n      AND c.document_id = $${params.length}`;
+  } else if (Array.isArray(documentIds) && documentIds.length > 0) {
+    params.push(documentIds);
+    scopeFilters += `\n      AND c.document_id = ANY($${params.length}::uuid[])`;
   }
 
   params.push(l);

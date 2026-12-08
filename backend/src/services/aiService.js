@@ -2,7 +2,140 @@ import { v4 as uuidv4 } from 'uuid';
 import { query } from '../db/index.js';
 import { config } from '../config/index.js';
 import { searchService } from './searchService.js';
-import { aiProvider, AiProviderAdapter } from '../ai/providerAdapter.js';
+import { aiProvider, AiProviderAdapter, resolveChatCompletionUrl } from '../ai/providerAdapter.js';
+
+const DEFAULT_RETRY_DELAYS_MS = [1500, 3000];
+
+function defaultSleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function getHttpStatusFromError(err) {
+  if (!err) return null;
+  if (typeof err.status === 'number') return err.status;
+  const match = String(err.message || '').match(/\bHTTP\s+(429|503)\b/);
+  return match ? parseInt(match[1], 10) : null;
+}
+
+function getGeminiFallbackModel(provider) {
+  const endpoint = resolveChatCompletionUrl(provider?.baseUrl || '');
+  if (!endpoint.includes('generativelanguage.googleapis.com')) return null;
+  const m = (provider?.model || '').trim().replace(/^models\//, '');
+  if (m === 'gemini-3.8-flash') return 'gemini-3.5-flash-lite';
+  if (m === 'gemini-3.5-flash-lite') return 'gemini-3.8-flash';
+  return null;
+}
+
+/**
+ * 帶指數退避重試 (503 / 429: 1.5s -> 3s) 與 Gemini 雙模型互備之 LLM 呼叫
+ */
+export async function callCompletionWithRetry(provider, params, options = {}) {
+  const retryDelays = Array.isArray(options.retryDelays) ? options.retryDelays : DEFAULT_RETRY_DELAYS_MS;
+  const sleep = typeof options.sleepFn === 'function' ? options.sleepFn : defaultSleep;
+
+  let lastError;
+  for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
+    try {
+      return await provider.generateChatCompletion(params);
+    } catch (err) {
+      lastError = err;
+      const status = getHttpStatusFromError(err);
+      if ((status === 503 || status === 429) && attempt < retryDelays.length) {
+        const delayMs = retryDelays[attempt];
+        console.warn(`[AI Retry] HTTP ${status} encountered (attempt ${attempt + 1}), retrying in ${delayMs}ms...`);
+        await sleep(delayMs);
+        continue;
+      }
+      break;
+    }
+  }
+
+  if (getHttpStatusFromError(lastError) === 503) {
+    const fallbackModel = getGeminiFallbackModel(provider);
+    if (fallbackModel) {
+      console.warn(`[AI Fallback] Gemini HTTP 503 persisted on ${provider.model}; switching to fallback model ${fallbackModel}`);
+      return await provider.generateChatCompletion({ ...params, modelOverride: fallbackModel });
+    }
+  }
+
+  throw lastError;
+}
+
+/**
+ * 帶退避重試與雙模型互備之串流生成器
+ */
+export async function* streamCompletionWithRetry(provider, params, options = {}) {
+  const retryDelays = Array.isArray(options.retryDelays) ? options.retryDelays : DEFAULT_RETRY_DELAYS_MS;
+  const sleep = typeof options.sleepFn === 'function' ? options.sleepFn : defaultSleep;
+
+  let lastError;
+  for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
+    let yieldedAny = false;
+    try {
+      for await (const chunk of provider.generateChatCompletionStream(params)) {
+        yieldedAny = true;
+        yield chunk;
+      }
+      return;
+    } catch (err) {
+      lastError = err;
+      const status = getHttpStatusFromError(err);
+      if (!yieldedAny && (status === 503 || status === 429) && attempt < retryDelays.length) {
+        const delayMs = retryDelays[attempt];
+        console.warn(`[AI Stream Retry] HTTP ${status} encountered (attempt ${attempt + 1}), retrying in ${delayMs}ms...`);
+        await sleep(delayMs);
+        continue;
+      }
+      if (yieldedAny) throw err;
+      break;
+    }
+  }
+
+  if (getHttpStatusFromError(lastError) === 503) {
+    const fallbackModel = getGeminiFallbackModel(provider);
+    if (fallbackModel) {
+      console.warn(`[AI Stream Fallback] Gemini HTTP 503 persisted on ${provider.model}; switching to ${fallbackModel}`);
+      for await (const chunk of provider.generateChatCompletionStream({ ...params, modelOverride: fallbackModel })) {
+        yield chunk;
+      }
+      return;
+    }
+  }
+
+  throw lastError;
+}
+
+/**
+ * RAG 語意同義關鍵字擴展 (3 秒超時保護，失敗或無金鑰則靜默回退原始問題)
+ */
+export async function expandSearchQuery(provider, question, timeoutMs = 3000) {
+  if (!question || !question.trim()) return '';
+  if (!provider || !provider.apiKey) return question.trim();
+
+  try {
+    const timerPromise = new Promise((_, reject) => {
+      setTimeout(() => reject(new Error('QUERY_EXPANSION_TIMEOUT')), timeoutMs);
+    });
+    const llmPromise = provider.generateChatCompletion({
+      messages: [
+        {
+          role: 'system',
+          content: '將使用者的問題改寫為 3 至 5 個核心學術關鍵字或同義詞，僅輸出以空白分隔的關鍵字，不要其他說明。',
+        },
+        { role: 'user', content: question.trim() },
+      ],
+      temperature: 0.1,
+      maxTokens: 80,
+      timeoutMs,
+    });
+
+    const result = await Promise.race([llmPromise, timerPromise]);
+    const expanded = (result?.content || '').replace(/[\r\n]+/g, ' ').trim();
+    return expanded ? `${question.trim()} ${expanded}` : question.trim();
+  } catch {
+    return question.trim();
+  }
+}
 
 /**
  * 動態決定 AI Provider 實例：
@@ -34,80 +167,7 @@ export function resolveAiProvider({ apiKey = null, baseUrl = null, model = null 
   return aiProvider;
 }
 
-/**
- * 執行基於檢索內容的 RAG 智慧問答
- * @param {Object} params
- * @param {string} params.userId
- * @param {string} params.question
- * @param {string} [params.documentId]
- * @param {string} [params.apiKey] - 自訂 API 金鑰 (選填，優先採用)
- * @param {string} [params.baseUrl] - 自訂 API Base URL (選填)
- * @param {string} [params.model] - 自訂模型名稱 (選填)
- * @returns {Promise<{ answer: string, citations: Array<Object>, hasSufficientContext: boolean, model?: string }>}
- */
-export async function askQuestionWithRag({
-  userId,
-  question,
-  documentId = null,
-  courseId = null,
-  apiKey = null,
-  baseUrl = null,
-  model = null
-}) {
-  if (!question || !question.trim()) {
-    const err = new Error('請輸入欲提問的問題');
-    err.code = 'EMPTY_QUESTION';
-    err.status = 400;
-    throw err;
-  }
-
-  // 1. 檢索相關講義 Chunks (支援單一講義或單一課程範圍，嚴格多租戶隔離)
-  let chunks = await searchService.searchChunks({
-    userId,
-    queryStr: question,
-    mode: 'or',
-    courseId: courseId || null,
-    documentId: documentId || null,
-    limit: 8,
-  });
-
-  // 2. 退回機制 (Broad-Query Fallback)：若全文檢索回傳 0 筆，改依 chunk_index 由小到大撈取前 8 個已解析段落
-  if (chunks.length === 0) {
-    chunks = await searchService.getChunksByScope({
-      userId,
-      courseId: courseId || null,
-      documentId: documentId || null,
-      limit: 8,
-    });
-    if (chunks.length > 0) {
-      console.log(`[RAG Service] FTS returned 0 chunks; fallback retrieved ${chunks.length} leading chunks for broad query`);
-    }
-  }
-
-  // 3. 只有在選定範圍內完全沒有任何已解析且非空的講義段落時，才回覆尚無講義
-  if (chunks.length === 0) {
-    return {
-      answer: '目前尚無已解析的講義內容，請先上傳檔案。',
-      citations: [],
-      hasSufficientContext: false,
-    };
-  }
-
-  const citations = chunks.map((c, idx) => {
-    const pageNumber = c.page_number ?? c.source_location?.pageNumber ?? c.source_location?.slideNumber ?? null;
-    return {
-      citationIndex: idx + 1,
-      chunkId: c.id,
-      documentId: c.document_id,
-      filename: c.original_filename,
-      fileExtension: c.file_extension || null,
-      pageNumber,
-      sourceLocation: c.source_location,
-      snippet: c.content.slice(0, 220),
-    };
-  });
-
-  // 3. 組裝 Context 提示詞（附帶頁碼標示）
+function buildRagPrompts(chunks, question) {
   const contextText = chunks.map((c, idx) => {
     const pageNum = c.page_number ?? c.source_location?.pageNumber ?? c.source_location?.slideNumber ?? null;
     const pageHint = pageNum ? ` (第 ${pageNum} 頁)` : '';
@@ -131,13 +191,96 @@ ${contextText}
 【學生提問】：
 ${question}`;
 
-  // 4. 動態決定 AI Provider 實例 (優先採用前端使用者傳入之自訂金鑰，未提供則回退伺服器預設 aiProvider)
+  return { systemPrompt, userPrompt };
+}
+
+export async function retrieveRagContext({
+  userId,
+  question,
+  documentId = null,
+  documentIds = null,
+  courseId = null,
+  provider = null,
+}) {
+  const activeProvider = provider || aiProvider;
+  const searchQueryStr = await expandSearchQuery(activeProvider, question);
+
+  // 1. 檢索相關講義 Chunks (支援單一/多講義或單一課程範圍，嚴格多租戶隔離)
+  let chunks = await searchService.searchChunks({
+    userId,
+    queryStr: searchQueryStr,
+    mode: 'or',
+    courseId: courseId || null,
+    documentId: documentId || null,
+    documentIds: Array.isArray(documentIds) ? documentIds : null,
+    limit: 8,
+  });
+
+  // 2. 退回機制 (Broad-Query Fallback)：若全文檢索回傳 0 筆，改依 chunk_index 由小到大撈取前 8 個已解析段落
+  if (chunks.length === 0) {
+    chunks = await searchService.getChunksByScope({
+      userId,
+      courseId: courseId || null,
+      documentId: documentId || null,
+      documentIds: Array.isArray(documentIds) ? documentIds : null,
+      limit: 8,
+    });
+    if (chunks.length > 0) {
+      console.log(`[RAG Service] FTS returned 0 chunks; fallback retrieved ${chunks.length} leading chunks for broad query`);
+    }
+  }
+
+  return {
+    chunks,
+    citations: formatCitationsFromChunks(chunks),
+  };
+}
+
+/**
+ * 執行基於檢索內容的 RAG 智慧問答
+ */
+export async function askQuestionWithRag({
+  userId,
+  question,
+  documentId = null,
+  documentIds = null,
+  courseId = null,
+  apiKey = null,
+  baseUrl = null,
+  model = null
+}) {
+  if (!question || !question.trim()) {
+    const err = new Error('請輸入欲提問的問題');
+    err.code = 'EMPTY_QUESTION';
+    err.status = 400;
+    throw err;
+  }
+
   const provider = resolveAiProvider({ apiKey, baseUrl, model });
+  const { chunks, citations } = await retrieveRagContext({
+    userId,
+    question,
+    documentId,
+    documentIds,
+    courseId,
+    provider,
+  });
+
+  // 3. 只有在選定範圍內完全沒有任何已解析且非空的講義段落時，才回覆尚無講義
+  if (chunks.length === 0) {
+    return {
+      answer: '目前尚無已解析的講義內容，請先上傳檔案。',
+      citations: [],
+      hasSufficientContext: false,
+    };
+  }
+
+  const { systemPrompt, userPrompt } = buildRagPrompts(chunks, question);
 
   console.log(`[RAG Service] Invoking AI completion for question "${question.slice(0, 40)}...", retrieved ${chunks.length} chunks`);
 
   try {
-    const aiResult = await provider.generateChatCompletion({
+    const aiResult = await callCompletionWithRetry(provider, {
       messages: [
         { role: 'system', content: systemPrompt },
         { role: 'user', content: userPrompt }
@@ -154,6 +297,55 @@ ${question}`;
   } catch (err) {
     console.error(`[RAG Service Error] AI call failed for user ${userId}: ${err.message}`);
     throw err;
+  }
+}
+
+/**
+ * 串流執行 RAG 問答 (供 /api/chat/ask/stream SSE 使用)
+ */
+export async function* streamQuestionWithRag({
+  userId,
+  question,
+  documentId = null,
+  documentIds = null,
+  courseId = null,
+  apiKey = null,
+  baseUrl = null,
+  model = null,
+}) {
+  if (!question || !question.trim()) {
+    const err = new Error('請輸入欲提問的問題');
+    err.code = 'EMPTY_QUESTION';
+    err.status = 400;
+    throw err;
+  }
+
+  const provider = resolveAiProvider({ apiKey, baseUrl, model });
+  const { chunks, citations } = await retrieveRagContext({
+    userId,
+    question,
+    documentId,
+    documentIds,
+    courseId,
+    provider,
+  });
+
+  yield { type: 'sources', citations, hasSufficientContext: chunks.length > 0 };
+
+  if (chunks.length === 0) {
+    yield { type: 'chunk', text: '目前尚無已解析的講義內容，請先上傳檔案。', model: null };
+    return;
+  }
+
+  const { systemPrompt, userPrompt } = buildRagPrompts(chunks, question);
+  for await (const delta of streamCompletionWithRetry(provider, {
+    messages: [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userPrompt },
+    ],
+    temperature: 0.2,
+  })) {
+    yield { type: 'chunk', text: delta.text, model: delta.model };
   }
 }
 
@@ -260,7 +452,7 @@ export async function deleteChatSession({ sessionId, userId }) {
   return { id: res.rows[0].id };
 }
 
-async function resolveStudyChunks({ userId, documentId = null, courseId = null, topic = '', limit = 8 }) {
+async function resolveStudyChunks({ userId, documentId = null, documentIds = null, courseId = null, topic = '', limit = 8 }) {
   const cleanTopic = typeof topic === 'string' ? topic.trim() : '';
   let chunks = [];
   if (cleanTopic) {
@@ -270,6 +462,7 @@ async function resolveStudyChunks({ userId, documentId = null, courseId = null, 
       mode: 'or',
       courseId: courseId || null,
       documentId: documentId || null,
+      documentIds: Array.isArray(documentIds) ? documentIds : null,
       limit,
     });
   }
@@ -278,6 +471,7 @@ async function resolveStudyChunks({ userId, documentId = null, courseId = null, 
       userId,
       courseId: courseId || null,
       documentId: documentId || null,
+      documentIds: Array.isArray(documentIds) ? documentIds : null,
       limit,
     });
   }
@@ -334,7 +528,7 @@ export async function generateStudyNotes({
 
   const userPrompt = `${topic && topic.trim() ? `【指定主題】：${topic.trim()}\n\n` : ''}【講義內容】：\n${contextText}`;
 
-  const aiResult = await provider.generateChatCompletion({
+  const aiResult = await callCompletionWithRetry(provider, {
     messages: [
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userPrompt },
@@ -365,6 +559,28 @@ export async function generateStudyNotes({
     citations,
     model: aiResult.model,
   };
+}
+
+/**
+ * 直接將指定內容保存至 notes 資料表（供對話「存為筆記」使用）
+ */
+export async function saveStudyNote({ userId, title, content, documentId = null, courseId = null }) {
+  const cleanTitle = (typeof title === 'string' && title.trim()) ? title.trim().slice(0, 255) : 'AI 問答精選筆記';
+  const cleanContent = typeof content === 'string' ? content.trim() : '';
+  if (!cleanContent) {
+    const err = new Error('筆記內容不可為空');
+    err.code = 'EMPTY_NOTE_CONTENT';
+    err.status = 400;
+    throw err;
+  }
+
+  const sql = `
+    INSERT INTO notes (user_id, course_id, document_id, title, content)
+    VALUES ($1, $2, $3, $4, $5)
+    RETURNING id, user_id, course_id, document_id, title, content, created_at, updated_at;
+  `;
+  const res = await query(sql, [userId, courseId || null, documentId || null, cleanTitle, cleanContent]);
+  return res.rows[0];
 }
 
 /**
@@ -486,7 +702,7 @@ export async function generateQuiz({
 
   const userPrompt = `${topic && topic.trim() ? `【指定主題】：${topic.trim()}\n\n` : ''}【講義內容】：\n${contextText}`;
 
-  const aiResult = await provider.generateChatCompletion({
+  const aiResult = await callCompletionWithRetry(provider, {
     messages: [
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userPrompt },
@@ -498,6 +714,113 @@ export async function generateQuiz({
   const questions = parseQuizJson(aiResult.content);
   return {
     questions,
+    citations,
+    model: aiResult.model,
+  };
+}
+
+/**
+ * 解析 AI 回傳的翻面記憶卡 JSON 陣列
+ */
+export function parseFlashcardsJson(rawText, citations = [], count = 8) {
+  if (!rawText || typeof rawText !== 'string') {
+    throw new Error('AI_FLASHCARDS_PARSE_ERROR: 記憶卡回應內容為空');
+  }
+
+  let cleaned = rawText.trim()
+    .replace(/^```json\s*/i, '')
+    .replace(/^```\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+
+  const startIdx = cleaned.indexOf('[');
+  const endIdx = cleaned.lastIndexOf(']');
+  if (startIdx !== -1 && endIdx > startIdx) {
+    cleaned = cleaned.slice(startIdx, endIdx + 1);
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(cleaned);
+  } catch (e) {
+    throw new Error(`AI_FLASHCARDS_PARSE_ERROR: 無法解析記憶卡 JSON (${e.message})`);
+  }
+
+  if (!Array.isArray(parsed) || parsed.length === 0) {
+    throw new Error('AI_FLASHCARDS_PARSE_ERROR: 記憶卡格式無效');
+  }
+
+  const maxCards = Math.min(20, Math.max(1, parseInt(count, 10) || 8));
+  const fallbackSource = citations[0] || {};
+
+  return parsed.slice(0, maxCards).map((card, idx) => ({
+    index: idx + 1,
+    front: String(card.front || `重點概念 ${idx + 1}`).trim(),
+    back: String(card.back || '').trim(),
+    sourceDoc: String(card.sourceDoc || fallbackSource.filename || '講義內容').trim(),
+    pageNumber: Number.isInteger(card.pageNumber)
+      ? card.pageNumber
+      : (fallbackSource.pageNumber ?? null),
+  }));
+}
+
+/**
+ * 依據講義內容生成翻面學習記憶卡 (Flashcards)
+ */
+export async function generateFlashcards({
+  userId,
+  courseId = null,
+  documentId = null,
+  documentIds = null,
+  topic = '',
+  count = 8,
+  apiKey = null,
+  baseUrl = null,
+  model = null,
+}) {
+  const safeCount = Math.min(20, Math.max(1, parseInt(count, 10) || 8));
+  const chunks = await resolveStudyChunks({ userId, documentId, documentIds, courseId, topic, limit: 10 });
+  if (chunks.length === 0) {
+    const err = new Error('目前選定的範圍內尚無已解析的講義內容，請先上傳並等待解析完成');
+    err.code = 'NO_CHUNKS_FOUND';
+    err.status = 404;
+    throw err;
+  }
+
+  const citations = formatCitationsFromChunks(chunks);
+  const contextText = chunks.map((c, idx) => {
+    const pageNum = c.page_number ?? c.source_location?.pageNumber ?? c.source_location?.slideNumber ?? null;
+    return `[來源 ${idx + 1}] 檔名: ${c.original_filename}${pageNum ? ` (第 ${pageNum} 頁)` : ''}\n${c.content}`;
+  }).join('\n\n');
+
+  const provider = resolveAiProvider({ apiKey, baseUrl, model });
+
+  const systemPrompt = `你是一位專業的大學課程助教。
+請「嚴格依據」下方講義內容，設計恰好 ${safeCount} 張適合考前背誦的翻面記憶卡（Flashcards）。
+請只回傳純 JSON 陣列（不要任何額外文字），格式如下：
+[
+  {
+    "front": "核心名詞或問題",
+    "back": "精簡準確的定義或解答（數學公式請用 LaTeX $...$）",
+    "sourceDoc": "來源檔案名稱",
+    "pageNumber": 1
+  }
+]`;
+
+  const userPrompt = `${topic && topic.trim() ? `【指定主題】：${topic.trim()}\n\n` : ''}【講義內容】：\n${contextText}`;
+
+  const aiResult = await callCompletionWithRetry(provider, {
+    messages: [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userPrompt },
+    ],
+    temperature: 0.3,
+    maxTokens: 1800,
+  });
+
+  const flashcards = parseFlashcardsJson(aiResult.content, citations, safeCount);
+  return {
+    flashcards,
     citations,
     model: aiResult.model,
   };

@@ -3,7 +3,14 @@ import request from 'supertest';
 import { createApp } from '../src/app.js';
 import { AiProviderAdapter, aiProvider, resolveChatCompletionUrl, resolveGeminiModel, extractProviderErrorMessage } from '../src/ai/providerAdapter.js';
 import { searchService } from '../src/services/searchService.js';
-import { askQuestionWithRag, parseQuizJson, resolveAiProvider } from '../src/services/aiService.js';
+import {
+  askQuestionWithRag,
+  parseQuizJson,
+  resolveAiProvider,
+  callCompletionWithRetry,
+  expandSearchQuery,
+  parseFlashcardsJson,
+} from '../src/services/aiService.js';
 import { pool } from '../src/db/index.js';
 
 describe('Step 7: AI RAG & Provider Adapter Tests', () => {
@@ -449,6 +456,145 @@ describe('Step 7: AI RAG & Provider Adapter Tests', () => {
         if (prevModel === undefined) delete process.env.DEFAULT_AI_MODEL;
         else process.env.DEFAULT_AI_MODEL = prevModel;
       }
+    });
+
+    test('callCompletionWithRetry should retry on HTTP 503/429 and fallback between Gemini flash models', async () => {
+      const delays = [];
+      const sleepFn = async (ms) => { delays.push(ms); };
+
+      // 1. 重試兩次後成功
+      let attempt = 0;
+      const retryProvider = {
+        baseUrl: 'https://api.openai.com/v1',
+        model: 'gpt-4o-mini',
+        generateChatCompletion: jest.fn(async () => {
+          attempt += 1;
+          if (attempt <= 2) {
+            const e = new Error('HTTP 503 Service Unavailable');
+            e.status = 503;
+            throw e;
+          }
+          return { content: 'Recovered OK', usage: {}, model: 'gpt-4o-mini' };
+        }),
+      };
+
+      const res1 = await callCompletionWithRetry(retryProvider, { messages: [] }, { sleepFn });
+      expect(res1.content).toBe('Recovered OK');
+      expect(delays).toEqual([1500, 3000]);
+
+      // 2. Gemini 3.8 Flash 連續 503 -> 自動降級為 gemini-3.5-flash-lite
+      const geminiProvider = {
+        baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai/',
+        model: 'gemini-3.8-flash',
+        generateChatCompletion: jest.fn(async (p) => {
+          if (!p.modelOverride) {
+            const e = new Error('HTTP 503 Model Overloaded');
+            e.status = 503;
+            throw e;
+          }
+          return { content: 'Fallback OK', usage: {}, model: p.modelOverride };
+        }),
+      };
+
+      const res2 = await callCompletionWithRetry(geminiProvider, { messages: [] }, { retryDelays: [1, 1], sleepFn });
+      expect(res2.content).toBe('Fallback OK');
+      expect(res2.model).toBe('gemini-3.5-flash-lite');
+    });
+
+    test('expandSearchQuery should expand keywords and fallback silently on error', async () => {
+      const okProvider = {
+        apiKey: 'k1',
+        generateChatCompletion: jest.fn().mockResolvedValue({ content: '正規化 1NF 關聯式資料庫' }),
+      };
+      const expanded = await expandSearchQuery(okProvider, '什麼是第一正規化');
+      expect(expanded).toContain('什麼是第一正規化');
+      expect(expanded).toContain('1NF');
+
+      const failProvider = {
+        apiKey: 'k1',
+        generateChatCompletion: jest.fn().mockRejectedValue(new Error('timeout')),
+      };
+      const fallback = await expandSearchQuery(failProvider, '原始問題');
+      expect(fallback).toBe('原始問題');
+    });
+
+    test('POST /api/chat/ask/stream should emit SSE sources, chunk, and done events', async () => {
+      jest.spyOn(searchService, 'searchChunks').mockResolvedValue([
+        {
+          id: 'c-sse-1',
+          document_id: 'd-sse-1',
+          chunk_index: 0,
+          content: 'SSE 串流允許伺服器單向推送事件。',
+          page_number: 3,
+          file_extension: '.pdf',
+          source_location: { type: 'pdf', pageNumber: 3 },
+          original_filename: 'WebStream.pdf',
+        },
+      ]);
+      jest.spyOn(aiProvider, 'generateChatCompletionStream').mockImplementation(async function* () {
+        yield { text: 'SSE ', model: 'gpt-4o-mini' };
+        yield { text: '串流回答。', model: 'gpt-4o-mini' };
+      });
+      jest.spyOn(pool, 'query').mockImplementation(async (sql) => {
+        if (typeof sql === 'string' && sql.includes('INSERT INTO chat_sessions')) {
+          return { rowCount: 1, rows: [{ id: 'sse-sess-1', title: 'SSE 測試' }] };
+        }
+        if (typeof sql === 'string' && sql.includes('FROM chat_sessions WHERE id = $1')) {
+          return { rowCount: 1, rows: [{ id: 'sse-sess-1' }] };
+        }
+        if (typeof sql === 'string' && sql.includes('INSERT INTO chat_messages')) {
+          return { rowCount: 1, rows: [{ id: 'sse-msg-1' }] };
+        }
+        return { rowCount: 1, rows: [] };
+      });
+
+      const res = await request(app)
+        .post('/api/chat/ask/stream')
+        .send({ question: '什麼是 SSE？' });
+
+      expect(res.status).toBe(200);
+      expect(res.headers['content-type']).toContain('text/event-stream');
+      expect(res.text).toContain('event: sources');
+      expect(res.text).toContain('event: chunk');
+      expect(res.text).toContain('event: done');
+      expect(res.text).toContain('sse-sess-1');
+    });
+
+    test('POST /api/chat/flashcards should generate flashcards with sourceDoc and pageNumber', async () => {
+      jest.spyOn(searchService, 'getChunksByScope').mockResolvedValue([
+        {
+          id: 'c-fc-1',
+          document_id: 'd-fc-1',
+          chunk_index: 0,
+          content: '雜湊表平均查詢時間複雜度為 O(1)。',
+          page_number: 9,
+          file_extension: '.pdf',
+          source_location: { type: 'pdf', pageNumber: 9 },
+          original_filename: 'Algo_Hash.pdf',
+        },
+      ]);
+      jest.spyOn(aiProvider, 'generateChatCompletion').mockResolvedValue({
+        content: JSON.stringify([
+          { front: 'Hash Table 平均查詢複雜度', back: '$O(1)$', sourceDoc: 'Algo_Hash.pdf', pageNumber: 9 },
+        ]),
+        usage: {},
+        model: 'gpt-4o-mini',
+      });
+
+      const res = await request(app)
+        .post('/api/chat/flashcards')
+        .send({ documentIds: ['d-fc-1'], count: 4 });
+
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.data.flashcards).toHaveLength(1);
+      expect(res.body.data.flashcards[0]).toMatchObject({
+        front: 'Hash Table 平均查詢複雜度',
+        back: '$O(1)$',
+        sourceDoc: 'Algo_Hash.pdf',
+        pageNumber: 9,
+      });
+      expect(parseFlashcardsJson('[{"front":"A","back":"B"}]', [], 1)[0].front).toBe('A');
     });
   });
 });

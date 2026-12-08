@@ -7,7 +7,7 @@ const PROVIDER_PRESETS = {
   gemini: {
     label: 'Google Gemini',
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai/',
-    models: ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-2.5-flash'],
+    models: ['gemini-3.8-flash', 'gemini-3.5-flash-lite'],
     defaultModel: 'gemini-3.8-flash',
     hint: '支援 Google AI Studio API Key (AIzaSy...)，自動套用 OpenAI 相容端點。',
   },
@@ -44,7 +44,7 @@ export function readStoredAiSettings() {
         provider: parsed.provider || 'custom',
         apiKey: (parsed.apiKey || '').trim(),
         baseUrl: (parsed.baseUrl || '').trim(),
-        model: (/^gemini-1\.5/.test(rawModel) ? 'gemini-2.5-flash' : rawModel).trim() || 'gpt-4o-mini',
+        model: (/^gemini-(1\.5|2\.5)/.test(rawModel) ? 'gemini-3.8-flash' : rawModel).trim() || 'gpt-4o-mini',
       };
     }
   } catch {
@@ -57,7 +57,7 @@ export function readStoredAiSettings() {
     provider: sessionStorage.getItem('custom_ai_provider') || 'custom',
     apiKey: (sessionStorage.getItem('custom_ai_api_key') || '').trim(),
     baseUrl: (sessionStorage.getItem('custom_ai_base_url') || '').trim(),
-    model: (/^gemini-1\.5/.test(savedModel) ? 'gemini-2.5-flash' : savedModel).trim(),
+    model: (/^gemini-(1\.5|2\.5)/.test(savedModel) ? 'gemini-3.8-flash' : savedModel).trim(),
   };
 }
 

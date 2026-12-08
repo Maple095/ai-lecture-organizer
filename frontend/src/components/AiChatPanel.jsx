@@ -1,7 +1,9 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import MarkdownRenderer from './MarkdownRenderer';
 import InteractiveQuizCard from './InteractiveQuizCard';
+import InteractiveFlashcard from './InteractiveFlashcard';
 import RightPreviewDrawer from './RightPreviewDrawer';
+import StorageUsageBar from './StorageUsageBar';
 import { readStoredAiSettings } from './AiSettingsModal';
 import { apiFetch } from '../utils/api';
 
@@ -60,10 +62,13 @@ export default function AiChatPanel({
   const [uploadMsg, setUploadMsg] = useState('');
   const fileInputRef = useRef(null);
 
-  // 右側預覽抽屜與複製狀態
+  // 右側預覽抽屜、複製與存為筆記狀態
   const [previewState, setPreviewState] = useState(null);
   const [copiedIdx, setCopiedIdx] = useState(null);
+  const [savedNoteIdx, setSavedNoteIdx] = useState(null);
+  const [storageRefresh, setStorageRefresh] = useState(0);
 
+  const abortControllerRef = useRef(null);
   const chatBottomRef = useRef(null);
 
   const loadDocuments = useCallback(async () => {
@@ -143,6 +148,7 @@ export default function AiChatPanel({
 
       setUploadStage('processing');
       setUploadMsg('文字擷取 / OCR 辨識中...');
+      setStorageRefresh((n) => n + 1);
       await loadDocuments();
       if (onDocumentsChanged) onDocumentsChanged();
 
@@ -190,10 +196,31 @@ export default function AiChatPanel({
         setDocuments((prev) => prev.filter((d) => d.id !== doc.id));
         setCheckedDocIds((prev) => prev.filter((id) => id !== doc.id));
         if (previewState?.documentId === doc.id) setPreviewState(null);
+        setStorageRefresh((n) => n + 1);
         if (onDocumentsChanged) onDocumentsChanged();
       }
     } catch {
       // ignore error
+    }
+  }
+
+  async function handleReleaseBinary(docId, filename) {
+    if (!window.confirm(`確定要釋放「${filename}」的原始檔空間嗎？\n\n釋放後將無法下載原始檔，但仍可正常進行 AI 問答、檢索與生成筆記。`)) {
+      return;
+    }
+    try {
+      const res = await apiFetch(`/api/documents/${docId}/release-binary`, { method: 'POST' });
+      const json = await res.json();
+      if (res.ok && json.success) {
+        setDocuments((prev) => prev.map((d) => (d.id === docId ? { ...d, hasBinary: false } : d)));
+        setPreviewState((prev) => (prev && prev.documentId === docId ? { ...prev, hasBinary: false } : prev));
+        setStorageRefresh((n) => n + 1);
+        if (onDocumentsChanged) onDocumentsChanged();
+      } else {
+        alert(json.error?.message || '釋放空間失敗');
+      }
+    } catch (err) {
+      alert(`釋放空間失敗：${err.message}`);
     }
   }
 
@@ -235,6 +262,42 @@ export default function AiChatPanel({
     }
   }
 
+  function handleStopGeneration() {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    setLoading(false);
+  }
+
+  async function handleSaveToNote(msg, idx) {
+    const prevUserMsg = [...messages].slice(0, idx).reverse().find((m) => m.role === 'user');
+    const defaultTitle = (prevUserMsg?.content || 'AI 問答精選筆記').slice(0, 60);
+    const title = window.prompt('請確認存入筆記庫的標題：', defaultTitle);
+    if (title === null) return;
+
+    try {
+      const res = await apiFetch('/api/chat/notes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: title.trim() || defaultTitle,
+          content: msg.content,
+          documentId: checkedDocIds.length === 1 ? checkedDocIds[0] : null,
+        }),
+      });
+      const json = await res.json();
+      if (res.ok && json.success) {
+        setSavedNoteIdx(idx);
+        setTimeout(() => setSavedNoteIdx((prev) => (prev === idx ? null : prev)), 2500);
+      } else {
+        alert(json.error?.message || '存入筆記失敗');
+      }
+    } catch (err) {
+      alert(`存入筆記失敗：${err.message}`);
+    }
+  }
+
   async function handleSend(customText, mode = 'ask') {
     const trimmedQ = (customText ?? question).trim();
     if (!trimmedQ || loading) return;
@@ -249,15 +312,16 @@ export default function AiChatPanel({
     if (!customText) setQuestion('');
     setLoading(true);
 
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
     try {
       const aiSettings = readStoredAiSettings();
       const basePayload = {};
 
       if (scopeMode === 'selected' && checkedDocIds.length > 0) {
-        // 後端單文件篩選支援 documentId；多選時優先傳入第一份或交由全部檢索
+        basePayload.documentIds = checkedDocIds;
         if (checkedDocIds.length === 1) {
-          basePayload.documentId = checkedDocIds[0];
-        } else {
           basePayload.documentId = checkedDocIds[0];
         }
       }
@@ -273,6 +337,7 @@ export default function AiChatPanel({
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(basePayload),
+          signal: controller.signal,
         });
         const data = await res.json();
         if (!res.ok || !data.success) {
@@ -294,75 +359,153 @@ export default function AiChatPanel({
         return;
       }
 
-      // 自動建立或延續持久化對話 Session
-      let sessionId = activeSessionId;
-      if (!sessionId) {
-        const createRes = await apiFetch('/api/chat/sessions', {
+      if (mode === 'flashcards') {
+        const res = await apiFetch('/api/chat/flashcards', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            title: trimmedQ.slice(0, 26) + (trimmedQ.length > 26 ? '...' : ''),
-            documentId: basePayload.documentId || null,
-          }),
+          body: JSON.stringify({ ...basePayload, count: 8 }),
+          signal: controller.signal,
         });
-        if (createRes.ok) {
-          const cj = await createRes.json();
-          if (cj.success && cj.data?.id) {
-            sessionId = cj.data.id;
-            setActiveSessionId(sessionId);
-            setSessions((prev) => [cj.data, ...prev]);
-          }
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+          const err = new Error(data.error?.message || `生成記憶卡失敗 (HTTP ${res.status})`);
+          err.status = res.status;
+          throw err;
         }
+        setMessages((prev) => [
+          ...prev,
+          {
+            role: 'assistant',
+            content: `已為您生成 ${(data.data.flashcards || []).length} 張互動式翻面記憶卡，點擊卡片或按空白鍵即可翻面：`,
+            flashcards: data.data.flashcards || [],
+            citations: data.data.citations || [],
+            model: data.data.model,
+            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          },
+        ]);
+        return;
       }
 
-      const endpoint = sessionId ? `/api/chat/sessions/${sessionId}/messages` : '/api/chat/ask';
-      const bodyPayload = sessionId
-        ? { content: trimmedQ, ...basePayload }
-        : { question: trimmedQ, ...basePayload };
+      // SSE 串流問答模式 (POST /api/chat/ask/stream)
+      const streamMsgId = `stream-${Date.now()}`;
+      setMessages((prev) => [
+        ...prev,
+        {
+          _localId: streamMsgId,
+          role: 'assistant',
+          content: '',
+          citations: [],
+          hasSufficientContext: true,
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        },
+      ]);
 
-      const res = await apiFetch(endpoint, {
+      const res = await apiFetch('/api/chat/ask/stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(bodyPayload),
+        body: JSON.stringify({
+          question: trimmedQ,
+          sessionId: activeSessionId,
+          ...basePayload,
+        }),
+        signal: controller.signal,
       });
-      const data = await res.json();
 
-      if (!res.ok || !data.success) {
-        const err = new Error(data.error?.message || `提問失敗 (HTTP ${res.status})`);
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
+        const err = new Error(errJson.error?.message || `串流請求失敗 (HTTP ${res.status})`);
         err.status = res.status;
         throw err;
       }
 
-      setMessages((prev) => [
-        ...prev,
-        {
-          role: 'assistant',
-          content: data.data.answer ?? data.data.message?.content ?? '',
-          citations: data.data.citations || [],
-          hasSufficientContext: data.data.hasSufficientContext,
-          model: data.data.model,
-          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        },
-      ]);
-      if (sessionId) loadSessions();
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let buffer = '';
+
+      const updateStreamMsg = (updater) => {
+        setMessages((prev) => prev.map((m) => (m._localId === streamMsgId ? updater(m) : m)));
+      };
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+
+        const blocks = buffer.split('\n\n');
+        buffer = blocks.pop() || '';
+
+        for (const block of blocks) {
+          const lines = block.split('\n');
+          let eventName = 'message';
+          let dataStr = '';
+          for (const line of lines) {
+            if (line.startsWith('event:')) eventName = line.slice(6).trim();
+            else if (line.startsWith('data:')) dataStr += line.slice(5).trim();
+          }
+          if (!dataStr) continue;
+          let payload;
+          try {
+            payload = JSON.parse(dataStr);
+          } catch {
+            continue;
+          }
+
+          if (eventName === 'sources') {
+            updateStreamMsg((m) => ({
+              ...m,
+              citations: payload.citations || [],
+              hasSufficientContext: payload.hasSufficientContext,
+            }));
+          } else if (eventName === 'chunk') {
+            updateStreamMsg((m) => ({
+              ...m,
+              content: m.content + (payload.text || ''),
+            }));
+          } else if (eventName === 'done') {
+            if (payload.sessionId && !activeSessionId) {
+              setActiveSessionId(payload.sessionId);
+            }
+            if (payload.model) {
+              updateStreamMsg((m) => ({ ...m, model: payload.model }));
+            }
+            loadSessions();
+          } else if (eventName === 'error') {
+            const streamErr = new Error(payload.message || '串流生成發生錯誤');
+            throw streamErr;
+          }
+        }
+      }
     } catch (err) {
+      if (err.name === 'AbortError') {
+        // 使用者主動停止生成：保留已生成的段落並加上標記
+        setMessages((prev) => prev.map((m, i) => (
+          i === prev.length - 1 && m.role === 'assistant' && !m.content
+            ? { ...m, content: '（已停止生成）' }
+            : m
+        )));
+        return;
+      }
       const msgText = err.message || '';
       const isTransient = err.status === 503 || err.status === 429 || /503|429|rate|quota|overloaded|busy/i.test(msgText);
-      setMessages((prev) => [
-        ...prev,
-        {
-          role: 'assistant',
-          content: isTransient
-            ? `目前 AI 模型伺服器較忙碌或達到暫時性速率限制（${msgText}），您可以點擊下方按鈕直接重新發送。`
-            : `回應失敗：${msgText}`,
-          isError: true,
-          retryPrompt: trimmedQ,
-          retryMode: mode,
-          citations: [],
-          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        },
-      ]);
+      setMessages((prev) => {
+        const cleaned = prev.filter((m) => !(m._localId && !m.content));
+        return [
+          ...cleaned,
+          {
+            role: 'assistant',
+            content: isTransient
+              ? `目前 AI 模型伺服器較忙碌或達到暫時性速率限制（${msgText}），您可以點擊下方按鈕直接重新發送。`
+              : `回應失敗：${msgText}`,
+            isError: true,
+            retryPrompt: trimmedQ,
+            retryMode: mode,
+            citations: [],
+            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          },
+        ];
+      });
     } finally {
+      abortControllerRef.current = null;
       setLoading(false);
     }
   }
@@ -461,6 +604,7 @@ export default function AiChatPanel({
                           documentId: doc.id,
                           filename: doc.original_filename,
                           fileExtension: doc.file_extension,
+                          hasBinary: Boolean(doc.hasBinary),
                         })}
                         style={{
                           display: 'flex',
@@ -600,6 +744,9 @@ export default function AiChatPanel({
               )}
             </div>
           </div>
+
+          {/* 側邊欄底部：1GB 資料庫空間用量條 */}
+          <StorageUsageBar compact refreshTrigger={storageRefresh} />
         </aside>
       )}
 
@@ -710,8 +857,22 @@ export default function AiChatPanel({
                             : '1px solid var(--border-color)',
                         boxShadow: isUser ? 'none' : 'var(--shadow-sm)',
                       }}>
-                        {!isUser && !msg.isError && (
-                          <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '0.25rem' }}>
+                        {!isUser && !msg.isError && msg.content && (
+                          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.35rem', marginBottom: '0.25rem' }}>
+                            <button
+                              type="button"
+                              onClick={() => handleSaveToNote(msg, idx)}
+                              style={{
+                                fontSize: '0.7rem',
+                                padding: '0.18rem 0.5rem',
+                                borderRadius: '6px',
+                                backgroundColor: 'var(--surface-muted)',
+                                border: '1px solid var(--border-color)',
+                                color: savedNoteIdx === idx ? 'var(--success)' : 'var(--text-muted)',
+                              }}
+                            >
+                              {savedNoteIdx === idx ? '已存入筆記 ✓' : '📌 存為筆記'}
+                            </button>
                             <button
                               type="button"
                               onClick={() => handleCopyMarkdown(msg.content, idx)}
@@ -733,13 +894,17 @@ export default function AiChatPanel({
                           <div style={{ whiteSpace: 'pre-wrap', fontSize: '0.9rem' }}>{msg.content}</div>
                         ) : (
                           <MarkdownRenderer
-                            content={msg.content}
+                            content={msg.content || (loading ? '正在組織回答...' : '')}
                             onCitationClick={(num) => handleInlineCitationClick(msg.citations, num)}
                           />
                         )}
 
                         {msg.quizQuestions && (
                           <InteractiveQuizCard questions={msg.quizQuestions} />
+                        )}
+
+                        {msg.flashcards && (
+                          <InteractiveFlashcard flashcards={msg.flashcards} />
                         )}
 
                         {msg.isError && msg.retryPrompt && (
@@ -858,23 +1023,40 @@ export default function AiChatPanel({
               >
                 📌 僅針對勾選講義 ({checkedDocIds.length})
               </button>
-              <button
-                type="button"
-                onClick={() => handleSend('請根據講義內容出 5 題隨堂選擇題測驗我。', 'quiz')}
-                disabled={loading}
-                style={{
-                  marginLeft: 'auto',
-                  padding: '0.2rem 0.65rem',
-                  borderRadius: '9999px',
-                  fontSize: '0.74rem',
-                  fontWeight: 600,
-                  backgroundColor: 'var(--surface-muted)',
-                  color: 'var(--primary)',
-                  border: '1px solid var(--primary-border)',
-                }}
-              >
-                🎯 出 5 題隨堂測驗
-              </button>
+              <div style={{ marginLeft: 'auto', display: 'flex', gap: '0.35rem' }}>
+                <button
+                  type="button"
+                  onClick={() => handleSend('請根據講義內容製作 8 張翻面學習記憶卡。', 'flashcards')}
+                  disabled={loading}
+                  style={{
+                    padding: '0.2rem 0.65rem',
+                    borderRadius: '9999px',
+                    fontSize: '0.74rem',
+                    fontWeight: 600,
+                    backgroundColor: 'var(--surface-muted)',
+                    color: 'var(--primary)',
+                    border: '1px solid var(--primary-border)',
+                  }}
+                >
+                  🃏 生成記憶卡
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSend('請根據講義內容出 5 題隨堂選擇題測驗我。', 'quiz')}
+                  disabled={loading}
+                  style={{
+                    padding: '0.2rem 0.65rem',
+                    borderRadius: '9999px',
+                    fontSize: '0.74rem',
+                    fontWeight: 600,
+                    backgroundColor: 'var(--surface-muted)',
+                    color: 'var(--primary)',
+                    border: '1px solid var(--primary-border)',
+                  }}
+                >
+                  🎯 出 5 題隨堂測驗
+                </button>
+              </div>
             </div>
 
             <div style={{ display: 'flex', gap: '0.5rem' }}>
@@ -898,15 +1080,31 @@ export default function AiChatPanel({
                   outline: 'none',
                 }}
               />
-              <button
-                type="button"
-                className="primary"
-                onClick={() => handleSend()}
-                disabled={loading || !question.trim()}
-                style={{ padding: '0 1.25rem', whiteSpace: 'nowrap' }}
-              >
-                {loading ? '生成中...' : '發送'}
-              </button>
+              {loading ? (
+                <button
+                  type="button"
+                  onClick={handleStopGeneration}
+                  style={{
+                    padding: '0 1.15rem',
+                    whiteSpace: 'nowrap',
+                    backgroundColor: 'var(--danger)',
+                    color: '#ffffff',
+                    fontWeight: 600,
+                  }}
+                >
+                  ⏹ 停止生成
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="primary"
+                  onClick={() => handleSend()}
+                  disabled={!question.trim()}
+                  style={{ padding: '0 1.25rem', whiteSpace: 'nowrap' }}
+                >
+                  發送
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -916,6 +1114,7 @@ export default function AiChatPanel({
       <RightPreviewDrawer
         previewState={previewState}
         onClose={() => setPreviewState(null)}
+        onReleaseBinary={handleReleaseBinary}
       />
     </div>
   );

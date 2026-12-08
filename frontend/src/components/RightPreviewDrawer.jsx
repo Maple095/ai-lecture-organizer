@@ -1,10 +1,10 @@
 import React from 'react';
 import { getDocumentActionUrl } from '../utils/api';
 
-export default function RightPreviewDrawer({ previewState, onClose }) {
+export default function RightPreviewDrawer({ previewState, onClose, onReleaseBinary }) {
   if (!previewState) return null;
 
-  const { documentId, filename, fileExtension, pageNumber, snippet, sourceLocation } = previewState;
+  const { documentId, filename, fileExtension, pageNumber, snippet, sourceLocation, hasBinary } = previewState;
   const pageNum = pageNumber ?? sourceLocation?.pageNumber ?? sourceLocation?.slideNumber ?? null;
   const isPptx = fileExtension === '.pptx' || sourceLocation?.type === 'pptx';
   const basePreviewUrl = getDocumentActionUrl(documentId, 'preview');
@@ -49,7 +49,25 @@ export default function RightPreviewDrawer({ previewState, onClose }) {
           )}
         </div>
 
-        <div style={{ display: 'flex', gap: '0.35rem', flexShrink: 0 }}>
+        <div style={{ display: 'flex', gap: '0.35rem', flexShrink: 0, alignItems: 'center' }}>
+          {hasBinary && onReleaseBinary && (
+            <button
+              type="button"
+              onClick={() => onReleaseBinary(documentId, filename)}
+              style={{
+                padding: '0.28rem 0.5rem',
+                fontSize: '0.72rem',
+                backgroundColor: 'var(--warning-bg)',
+                color: 'var(--warning)',
+                border: '1px solid var(--warning)',
+                borderRadius: '6px',
+                fontWeight: 600,
+              }}
+              title="釋放原始檔空間，保留 AI 問答與搜尋能力"
+            >
+              🧹 釋放原始檔空間
+            </button>
+          )}
           <a
             href={targetUrl}
             target="_blank"

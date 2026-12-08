@@ -343,5 +343,48 @@ describe('Step 3: Document Management System Tests', () => {
       expect(res.body.success).toBe(false);
       expect(res.body.error.message).toBe('此舊檔案已失效，請重新上傳');
     });
+
+    test('GET /api/documents/storage/usage should return 1GB DB usage and user binary bytes', async () => {
+      jest.spyOn(pool, 'query').mockImplementation(async (sql, params) => {
+        if (typeof sql === 'string' && sql.includes('pg_database_size')) {
+          return { rowCount: 1, rows: [{ db_bytes: '52428800' }] };
+        }
+        if (typeof sql === 'string' && sql.includes('OCTET_LENGTH(file_data)')) {
+          expect(params).toEqual([mockUserId]);
+          return {
+            rowCount: 1,
+            rows: [{ document_count: 4, total_file_bytes: '10485760', user_binary_bytes: '8388608' }],
+          };
+        }
+        return { rowCount: 0, rows: [] };
+      });
+
+      const res = await request(authApp).get('/api/documents/storage/usage');
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.data).toMatchObject({
+        dbUsedBytes: 52428800,
+        dbLimitBytes: 1073741824,
+        userBinaryBytes: 8388608,
+        documentCount: 4,
+      });
+    });
+
+    test('POST /api/documents/:id/release-binary should clear file_data and keep chunks intact', async () => {
+      const deleteSpy = jest.spyOn(storageAdapter, 'deleteFile').mockResolvedValue(true);
+      jest.spyOn(pool, 'query').mockImplementation(async (sql, params) => {
+        if (typeof sql === 'string' && sql.includes('SET file_data = NULL')) {
+          expect(params).toEqual(['doc-slim-1', mockUserId]);
+          return { rowCount: 1, rows: [{ id: 'doc-slim-1', storage_path: 'users/mock/doc-slim-1/file.pdf' }] };
+        }
+        return { rowCount: 0, rows: [] };
+      });
+
+      const res = await request(authApp).post('/api/documents/doc-slim-1/release-binary');
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.data).toMatchObject({ id: 'doc-slim-1', hasBinary: false, released: true });
+      expect(deleteSpy).toHaveBeenCalledWith('users/mock/doc-slim-1/file.pdf');
+    });
   });
 });

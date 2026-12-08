@@ -311,8 +311,27 @@ export async function listDocuments({
   `;
   const dataRes = await query(dataSql, params);
 
+  let binaryIdSet = new Set();
+  if (dataRes.rows.length > 0) {
+    try {
+      const ids = dataRes.rows.map((r) => r.id);
+      const binRes = await query(
+        `SELECT id FROM documents WHERE user_id = $1 AND id = ANY($2::uuid[]) AND file_data IS NOT NULL;`,
+        [userId, ids]
+      );
+      binaryIdSet = new Set((binRes.rows || []).map((r) => r.id));
+    } catch {
+      // ignore if mocked query returns empty
+    }
+  }
+
+  const items = dataRes.rows.map((row) => ({
+    ...row,
+    hasBinary: binaryIdSet.has(row.id),
+  }));
+
   return {
-    items: dataRes.rows,
+    items,
     total,
     page: p,
     limit: l,
@@ -447,5 +466,67 @@ export async function getDocumentBinary({ id, userId }) {
     fileData: row.file_data ? (Buffer.isBuffer(row.file_data) ? row.file_data : Buffer.from(row.file_data)) : null,
     mimeType: row.mime_type || null,
     fileSize: row.file_size ?? null,
+  };
+}
+
+const RENDER_DB_LIMIT_BYTES = 1073741824; // 1 GB
+
+/**
+ * 查詢資料庫總容量與目前使用者的二進位檔案佔用空間
+ * @param {string} userId
+ * @returns {Promise<{ dbUsedBytes: number, dbLimitBytes: number, userBinaryBytes: number, documentCount: number }>}
+ */
+export async function getDatabaseStorageUsage(userId) {
+  const dbRes = await query('SELECT pg_database_size(current_database())::bigint AS db_bytes;');
+  const userRes = await query(
+    `SELECT COUNT(*)::int AS document_count,
+            COALESCE(SUM(file_size), 0)::bigint AS total_file_bytes,
+            COALESCE(SUM(OCTET_LENGTH(file_data)), 0)::bigint AS user_binary_bytes
+     FROM documents
+     WHERE user_id = $1;`,
+    [userId]
+  );
+
+  const dbUsedBytes = Number(dbRes.rows[0]?.db_bytes || 0);
+  const userRow = userRes.rows[0] || {};
+  return {
+    dbUsedBytes,
+    dbLimitBytes: RENDER_DB_LIMIT_BYTES,
+    userBinaryBytes: Number(userRow.user_binary_bytes || 0),
+    totalFileBytes: Number(userRow.total_file_bytes || 0),
+    documentCount: Number(userRow.document_count || 0),
+  };
+}
+
+/**
+ * 釋放單筆講義的原始檔案 (file_data = NULL 並刪除暫存實體檔)，保留純文字切片與索引
+ * @param {Object} params
+ * @param {string} params.id
+ * @param {string} params.userId
+ */
+export async function releaseDocumentBinary({ id, userId }) {
+  const updateSql = `
+    UPDATE documents
+    SET file_data = NULL, updated_at = NOW()
+    WHERE id = $1 AND user_id = $2
+    RETURNING id, storage_path;
+  `;
+  const res = await query(updateSql, [id, userId]);
+  if (res.rowCount === 0) {
+    const err = new Error('查無此文件或您無權限操作');
+    err.code = 'DOCUMENT_NOT_FOUND';
+    err.status = 404;
+    throw err;
+  }
+
+  const storagePath = res.rows[0].storage_path;
+  if (storagePath) {
+    await storageAdapter.deleteFile(storagePath).catch(() => false);
+  }
+
+  return {
+    id: res.rows[0].id,
+    hasBinary: false,
+    released: true,
   };
 }
