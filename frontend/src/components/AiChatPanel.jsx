@@ -500,7 +500,7 @@ export default function AiChatPanel({
     }).catch(() => {});
   }
 
-  function openCitationInDrawer(citation) {
+  function openCitationInDrawer(citation, highlightQuery = '') {
     if (!citation) return;
     const matchedDoc = documents.find((d) => d.id === citation.documentId);
     setPreviewState({
@@ -512,6 +512,7 @@ export default function AiChatPanel({
       sourceLocation: citation.sourceLocation,
       mimeType: matchedDoc?.mime_type,
       startSeconds: citation.sourceLocation?.startSeconds ?? 0,
+      highlightQuery,
     });
   }
 
@@ -570,10 +571,10 @@ export default function AiChatPanel({
     if (onClearPendingVideoAction) onClearPendingVideoAction();
   }, [pendingVideoAction]);
 
-  function handleInlineCitationClick(msgCitations, citationNumber) {
+  function handleInlineCitationClick(msgCitations, citationNumber, highlightQuery = '') {
     if (!Array.isArray(msgCitations) || msgCitations.length === 0) return;
     const found = msgCitations.find((c) => c.citationIndex === citationNumber) || msgCitations[citationNumber - 1];
-    if (found) openCitationInDrawer(found);
+    if (found) openCitationInDrawer(found, highlightQuery);
   }
 
   return (
@@ -891,6 +892,9 @@ export default function AiChatPanel({
               <div style={{ display: 'flex', flexDirection: 'column', gap: '1.15rem', paddingBottom: '1rem' }}>
                 {messages.map((msg, idx) => {
                   const isUser = msg.role === 'user';
+                  const relatedUserQuestion = !isUser
+                    ? ([...messages.slice(0, idx)].reverse().find((m) => m.role === 'user')?.content || '')
+                    : '';
                   return (
                     <div
                       key={idx}
@@ -964,7 +968,7 @@ export default function AiChatPanel({
                         ) : (
                           <MarkdownRenderer
                             content={msg.content || (loading ? '正在組織回答...' : '')}
-                            onCitationClick={(num) => handleInlineCitationClick(msg.citations, num)}
+                            onCitationClick={(num) => handleInlineCitationClick(msg.citations, num, relatedUserQuestion)}
                             onTimestampClick={(sec) => handleTimestampJump(msg, sec)}
                           />
                         )}
@@ -1001,7 +1005,7 @@ export default function AiChatPanel({
                               <button
                                 key={cIdx}
                                 type="button"
-                                onClick={() => openCitationInDrawer(c)}
+                                onClick={() => openCitationInDrawer(c, relatedUserQuestion)}
                                 style={{
                                   display: 'inline-flex',
                                   alignItems: 'center',

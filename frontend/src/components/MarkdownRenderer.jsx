@@ -28,6 +28,24 @@ export function parseTimestampToSeconds(ts) {
   return 0;
 }
 
+function normalizeMathInner(inner) {
+  let s = inner;
+  // 將程式語言不等號與比較符號正規化為標準 LaTeX
+  s = s.replace(/\/=|!=/g, '\\neq ');
+  s = s.replace(/<=/g, '\\leq ');
+  s = s.replace(/>=/g, '\\geq ');
+  s = s.replace(/~=|≈/g, '\\approx ');
+
+  // 在公式區塊內部補回遺失反斜線的常見 LaTeX 指令
+  const braceCmdRe = new RegExp(`(?<!\\\\)\\b(${LATEX_BRACE_COMMANDS.join('|')})\\s*\\{`, 'g');
+  s = s.replace(braceCmdRe, '\\$1{');
+
+  const symCmdRe = new RegExp(`(?<!\\\\)\\b(${LATEX_SYMBOL_COMMANDS.join('|')})\\b`, 'g');
+  s = s.replace(symCmdRe, '\\$1');
+
+  return s;
+}
+
 function repairLatexSegment(segment) {
   let out = segment;
 
@@ -35,21 +53,17 @@ function repairLatexSegment(segment) {
   out = out.replace(/\\\[([\s\S]*?)\\\]/g, (_, inner) => `\n$$\n${inner.trim()}\n$$\n`);
   out = out.replace(/\\\(([\s\S]*?)\\\)/g, (_, inner) => `$${inner.trim()}$`);
 
-  // 2. 補回被跳脫吃掉反斜線的帶大括號指令 (例如 binom{n}{k} -> \binom{n}{k}、frac{a}{b} -> \frac{a}{b})
+  // 2. 針對 $$ ... $$ 與 $ ... $ 公式區塊內部進行符號與反斜線正規化
+  out = out.replace(/\$\$([\s\S]*?)\$\$|(?<!\\)\$([^$\n]+?)(?<!\\)\$/g, (_match, blockInner, inlineInner) => {
+    if (blockInner !== undefined) {
+      return `$$${normalizeMathInner(blockInner)}$$`;
+    }
+    return `$${normalizeMathInner(inlineInner)}$`;
+  });
+
+  // 3. 補回段落中裸露（未包裹 $）的帶大括號指令 (例如 binom{n}{k} -> \binom{n}{k}、frac{a}{b} -> \frac{a}{b})
   const bracePattern = new RegExp(`(?<!\\\\)\\b(${LATEX_BRACE_COMMANDS.join('|')})\\s*\\{`, 'g');
   out = out.replace(bracePattern, '\\$1{');
-
-  // 3. 補回常見無大括號運算符號/希臘字母 (例如 sum_{i=1}, leq, times)
-  const symPattern = new RegExp(`(?<!\\\\)\\b(${LATEX_SYMBOL_COMMANDS.join('|')})(?=\\s*[_^{]|\\b)`, 'g');
-  out = out.replace(symPattern, (match, cmd, offset, fullStr) => {
-    // 只在前後看起來像數學語境（附近有 $、_、^、{、} 或前後為空白/運算符）時補反斜線，避免誤傷英文單字如 text 或 sum
-    const prev = fullStr[offset - 1] || '';
-    const next = fullStr[offset + match.length] || '';
-    if (next === '_' || next === '^' || next === '{' || prev === '$' || next === '$') {
-      return `\\${cmd}`;
-    }
-    return match;
-  });
 
   // 4. 將獨立的引用標記 [來源 N] 或 [N] 轉成內部連結，以便在 ReactMarkdown 內渲染為可點擊膠囊
   out = out.replace(/\[(來源\s*)?(\d+)\](?!\()/g, (full, _prefix, num) => `[${full.slice(1, -1)}](#citation-${num})`);

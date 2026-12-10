@@ -11,6 +11,79 @@ export function formatSecondsToTimestamp(sec) {
   return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
 }
 
+/**
+ * 清理 PDF 擷取產生的破碎裝飾符號與不自然硬斷行，保留 [第 X 頁] 等標記
+ */
+export function formatSourceSnippet(rawText) {
+  if (!rawText || typeof rawText !== 'string') return '';
+  const cleaned = rawText
+    .replace(/\r\n/g, '\n')
+    .replace(/[\u2500-\u257F\uFE37\uFE38︷︸╭╰╮╯]+/g, ' ')
+    .replace(/[ \t]+/g, ' ');
+
+  const lines = cleaned.split('\n').map((l) => l.trim()).filter(Boolean);
+  if (lines.length === 0) return '';
+
+  const endPunctRe = /[。！？：；.!?:]$/;
+  const listOrMarkerStartRe = /^(?:[-•*●▪]|\[第\s*\d+\s*頁\]|\[投影片\s*\d+\]|\d+[.)、]|[一二三四五六七八九十]+、|#)/;
+  const markerOnlyRe = /^\[(?:第\s*\d+\s*頁|投影片\s*\d+)\]$/;
+
+  let result = lines[0];
+  for (let i = 1; i < lines.length; i++) {
+    const prev = lines[i - 1];
+    const curr = lines[i];
+    if (endPunctRe.test(prev) || markerOnlyRe.test(prev) || listOrMarkerStartRe.test(curr)) {
+      result += `\n${curr}`;
+    } else {
+      const prevLast = prev.slice(-1);
+      const currFirst = curr.slice(0, 1);
+      const bothCjk = /[\u4e00-\u9fa5]/.test(prevLast) && /[\u4e00-\u9fa5]/.test(currFirst);
+      result += bothCjk ? curr : ` ${curr}`;
+    }
+  }
+  return result.trim();
+}
+
+function extractHighlightTerms(queryText) {
+  if (!queryText || typeof queryText !== 'string') return [];
+  const rawTerms = queryText
+    .replace(/[？?！!。，,、；;：:（）()「」『』]/g, ' ')
+    .split(/\s+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 2 && !/^(什麼|為何|如何|請問|解釋|說明|告訴我)$/.test(t));
+
+  return Array.from(new Set(rawTerms)).slice(0, 8);
+}
+
+function renderHighlightedSnippet(text, queryText) {
+  if (!text) return null;
+  const terms = extractHighlightTerms(queryText);
+  if (terms.length === 0) return text;
+
+  const escaped = terms.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const regex = new RegExp(`(${escaped.join('|')})`, 'gi');
+  const parts = text.split(regex);
+
+  return parts.map((part, idx) => {
+    if (idx % 2 === 1) {
+      return (
+        <mark
+          key={idx}
+          style={{
+            backgroundColor: 'rgba(250, 204, 21, 0.35)',
+            color: 'inherit',
+            padding: '0 2px',
+            borderRadius: '3px',
+          }}
+        >
+          {part}
+        </mark>
+      );
+    }
+    return part;
+  });
+}
+
 export default function RightPreviewDrawer({ previewState, onClose }) {
   const [startSeconds, setStartSeconds] = useState(0);
   const [transcriptSegments, setTranscriptSegments] = useState([]);
@@ -24,6 +97,7 @@ export default function RightPreviewDrawer({ previewState, onClose }) {
   const [predictions, setPredictions] = useState([]);
   const [predicting, setPredicting] = useState(false);
   const [predictError, setPredictError] = useState('');
+  const [showRawSnippet, setShowRawSnippet] = useState(false);
   const videoRef = useRef(null);
 
   const documentId = previewState?.documentId;
@@ -66,6 +140,7 @@ export default function RightPreviewDrawer({ previewState, onClose }) {
     setPredictions([]);
     setPredictError('');
     setHeatmapNotice('');
+    setShowRawSnippet(false);
     if (drawerTab === 'heatmap' && documentId) {
       loadHeatmap();
     }
@@ -509,30 +584,62 @@ export default function RightPreviewDrawer({ previewState, onClose }) {
       ) : (
         <>
           {snippet && (
-        <div style={{
-          padding: '0.75rem 1rem',
-          borderBottom: '1px solid var(--border-color)',
-          backgroundColor: 'var(--primary-light)',
-          maxHeight: '160px',
-          overflowY: 'auto',
-        }}>
-          <div style={{ fontSize: '0.74rem', fontWeight: 700, color: 'var(--primary)', marginBottom: '0.3rem' }}>
-            📌 引用來源原文段落
-          </div>
-          <div style={{
-            fontSize: '0.82rem',
-            lineHeight: 1.55,
-            color: 'var(--text-main)',
-            backgroundColor: 'var(--surface-color)',
-            border: '1px solid var(--primary-border)',
-            borderRadius: '8px',
-            padding: '0.55rem 0.7rem',
-            whiteSpace: 'pre-wrap',
-          }}>
-            {snippet}
-          </div>
-        </div>
-      )}
+            <div style={{
+              padding: '0.75rem 1rem',
+              borderBottom: '1px solid var(--border-color)',
+              backgroundColor: 'var(--surface-muted)',
+              maxHeight: '210px',
+              overflowY: 'auto',
+            }}>
+              <div style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '0.5rem',
+                marginBottom: '0.45rem',
+                flexWrap: 'wrap',
+              }}>
+                <span style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--primary)' }}>
+                  📌 引用來源原文段落
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowRawSnippet((prev) => !prev)}
+                  style={{
+                    fontSize: '0.7rem',
+                    padding: '0.15rem 0.5rem',
+                    borderRadius: '6px',
+                    border: '1px solid var(--border-color)',
+                    backgroundColor: 'var(--surface-color)',
+                    color: 'var(--text-muted)',
+                    cursor: 'pointer',
+                  }}
+                >
+                  {showRawSnippet ? '✨ 顯示整理後段落' : '📄 顯示原始擷取文字'}
+                </button>
+              </div>
+              <div
+                className="border-l-4 border-indigo-500 leading-relaxed"
+                style={{
+                  fontSize: '0.84rem',
+                  lineHeight: 1.72,
+                  color: 'var(--text-main)',
+                  backgroundColor: 'var(--surface-color)',
+                  borderTop: '1px solid var(--border-color)',
+                  borderRight: '1px solid var(--border-color)',
+                  borderBottom: '1px solid var(--border-color)',
+                  borderLeft: '4px solid #6366f1',
+                  borderRadius: '8px',
+                  padding: '0.7rem 0.9rem',
+                  whiteSpace: 'pre-wrap',
+                }}
+              >
+                {showRawSnippet
+                  ? snippet
+                  : renderHighlightedSnippet(formatSourceSnippet(snippet), previewState?.highlightQuery)}
+              </div>
+            </div>
+          )}
 
       {isVideo ? (
         <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'hidden' }}>
