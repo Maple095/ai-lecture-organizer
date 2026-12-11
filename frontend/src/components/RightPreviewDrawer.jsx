@@ -1,6 +1,7 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { apiFetch, getDocumentActionUrl, isVideoDocument } from '../utils/api';
 import { readStoredAiSettings } from './AiSettingsModal';
+import PageThumbnailPreview from './PageThumbnailPreview';
 
 export function formatSecondsToTimestamp(sec) {
   const total = Math.max(0, Math.floor(Number(sec) || 0));
@@ -98,6 +99,9 @@ export default function RightPreviewDrawer({ previewState, onClose }) {
   const [predicting, setPredicting] = useState(false);
   const [predictError, setPredictError] = useState('');
   const [showRawSnippet, setShowRawSnippet] = useState(false);
+  const [heatmapFilter, setHeatmapFilter] = useState('all'); // 'all' | 'hits'
+  const [expandedPageText, setExpandedPageText] = useState({});
+  const [overridePageNum, setOverridePageNum] = useState(null);
   const videoRef = useRef(null);
 
   const documentId = previewState?.documentId;
@@ -141,10 +145,49 @@ export default function RightPreviewDrawer({ previewState, onClose }) {
     setPredictError('');
     setHeatmapNotice('');
     setShowRawSnippet(false);
+    setExpandedPageText({});
     if (drawerTab === 'heatmap' && documentId) {
       loadHeatmap();
     }
   }, [documentId, drawerTab, loadHeatmap]);
+
+  useEffect(() => {
+    setOverridePageNum(null);
+  }, [documentId, pageNumber]);
+
+  // 依頁碼聚合熱力圖資料
+  const heatmapPages = useMemo(() => {
+    const pageMap = new Map();
+    for (const chunk of heatmapChunks) {
+      const pNum = Math.max(1, Number(chunk.page_number) || 1);
+      if (!pageMap.has(pNum)) {
+        pageMap.set(pNum, {
+          pageNumber: pNum,
+          totalHits: 0,
+          matchedExams: new Set(),
+          chunks: [],
+        });
+      }
+      const entry = pageMap.get(pNum);
+      entry.totalHits += Number(chunk.exam_hit_count || 0);
+      const titles = Array.isArray(chunk.matched_exam_titles) ? chunk.matched_exam_titles : [];
+      titles.forEach((t) => entry.matchedExams.add(t));
+      entry.chunks.push(chunk);
+    }
+    return Array.from(pageMap.values())
+      .sort((a, b) => a.pageNumber - b.pageNumber)
+      .map((p) => ({
+        ...p,
+        matchedExams: Array.from(p.matchedExams),
+      }));
+  }, [heatmapChunks]);
+
+  const displayedHeatmapPages = useMemo(() => {
+    if (heatmapFilter === 'hits') {
+      return heatmapPages.filter((p) => p.totalHits > 0);
+    }
+    return heatmapPages;
+  }, [heatmapPages, heatmapFilter]);
 
   async function handleAnalyzeHeatmap() {
     try {
@@ -248,12 +291,17 @@ export default function RightPreviewDrawer({ previewState, onClose }) {
 
   if (!previewState) return null;
 
-  const pageNum = pageNumber ?? sourceLocation?.pageNumber ?? sourceLocation?.slideNumber ?? null;
+  const pageNum = overridePageNum ?? pageNumber ?? sourceLocation?.pageNumber ?? sourceLocation?.slideNumber ?? null;
   const isPptx = fileExtension === '.pptx' || sourceLocation?.type === 'pptx';
   const basePreviewUrl = getDocumentActionUrl(documentId, 'preview');
   const targetUrl = pageNum
     ? `${basePreviewUrl}${isPptx ? `#slide-${pageNum}` : `#page=${pageNum}`}`
     : basePreviewUrl;
+
+  function handleJumpToHeatmapPage(targetPage) {
+    setOverridePageNum(targetPage);
+    setDrawerTab('preview');
+  }
 
   function handleJumpToSeconds(sec) {
     const clean = Math.max(0, Math.floor(Number(sec) || 0));
@@ -437,82 +485,217 @@ export default function RightPreviewDrawer({ previewState, onClose }) {
             <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)', padding: '1rem 0', textAlign: 'center' }}>
               正在載入考點熱力圖...
             </div>
-          ) : heatmapChunks.length === 0 ? (
+          ) : heatmapPages.length === 0 ? (
             <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', padding: '1rem 0', textAlign: 'center' }}>
               尚無切片資料，請確認講義已解析完成。
             </div>
           ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
-              {heatmapChunks.map((chunk) => {
-                const hits = Number(chunk.exam_hit_count || 0);
-                const titles = Array.isArray(chunk.matched_exam_titles) ? chunk.matched_exam_titles : [];
-                const isHigh = hits >= 2;
-                const isMedium = hits === 1;
-                return (
-                  <div
-                    key={chunk.id}
-                    title={titles.length > 0 ? `出處考古題：${titles.join('、')}` : '歷屆考古題尚未命中'}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+              {/* 快速篩選切換按鈕 */}
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.4rem', flexWrap: 'wrap' }}>
+                <div style={{ display: 'inline-flex', gap: '0.35rem' }}>
+                  <button
+                    type="button"
+                    onClick={() => setHeatmapFilter('all')}
                     style={{
-                      padding: '0.6rem 0.75rem',
-                      borderRadius: '8px',
-                      border: '1px solid var(--border-color)',
-                      borderLeft: isHigh
-                        ? '4px solid #ef4444'
-                        : isMedium
-                          ? '4px solid #eab308'
-                          : '4px solid var(--border-color)',
-                      backgroundColor: isHigh
-                        ? 'rgba(239, 68, 68, 0.08)'
-                        : isMedium
-                          ? 'rgba(234, 179, 8, 0.08)'
-                          : 'var(--surface-muted)',
+                      fontSize: '0.72rem',
+                      padding: '0.24rem 0.55rem',
+                      borderRadius: '6px',
+                      fontWeight: heatmapFilter === 'all' ? 700 : 500,
+                      backgroundColor: heatmapFilter === 'all' ? 'var(--primary-light)' : 'var(--surface-muted)',
+                      color: heatmapFilter === 'all' ? 'var(--primary)' : 'var(--text-muted)',
+                      border: heatmapFilter === 'all' ? '1px solid var(--primary-border)' : '1px solid var(--border-color)',
+                      cursor: 'pointer',
                     }}
                   >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.4rem', marginBottom: '0.35rem', flexWrap: 'wrap' }}>
-                      <span style={{ fontSize: '0.72rem', fontWeight: 600, color: 'var(--text-muted)' }}>
-                        段落 #{chunk.chunk_index + 1}{chunk.page_number ? ` · 第 ${chunk.page_number} 頁` : ''}
-                      </span>
-                      {isHigh ? (
-                        <span style={{
-                          fontSize: '0.7rem',
-                          fontWeight: 700,
-                          padding: '0.12rem 0.5rem',
-                          borderRadius: '9999px',
-                          backgroundColor: 'rgba(239, 68, 68, 0.16)',
-                          color: '#ef4444',
-                          border: '1px solid rgba(239, 68, 68, 0.4)',
+                    全部頁面 ({heatmapPages.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setHeatmapFilter('hits')}
+                    style={{
+                      fontSize: '0.72rem',
+                      padding: '0.24rem 0.55rem',
+                      borderRadius: '6px',
+                      fontWeight: heatmapFilter === 'hits' ? 700 : 500,
+                      backgroundColor: heatmapFilter === 'hits' ? 'var(--warning-bg)' : 'var(--surface-muted)',
+                      color: heatmapFilter === 'hits' ? 'var(--warning)' : 'var(--text-muted)',
+                      border: heatmapFilter === 'hits' ? '1px solid var(--warning)' : '1px solid var(--border-color)',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    🔥 僅顯示命中考點頁面 ({heatmapPages.filter((p) => p.totalHits > 0).length})
+                  </button>
+                </div>
+              </div>
+
+              {displayedHeatmapPages.length === 0 ? (
+                <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', padding: '1rem 0', textAlign: 'center' }}>
+                  此講義目前尚無被考古題命中的頁面，請先標記考古題並點擊上方「🔄 重新比對考古題」。
+                </div>
+              ) : (
+                displayedHeatmapPages.map((pageGroup) => {
+                  const hits = pageGroup.totalHits;
+                  const isHigh = hits >= 2;
+                  const isMedium = hits === 1;
+                  const isTextOpen = Boolean(expandedPageText[pageGroup.pageNumber]);
+                  const combinedText = pageGroup.chunks.map((c) => formatSourceSnippet(c.content)).join('\n\n');
+
+                  return (
+                    <div
+                      key={pageGroup.pageNumber}
+                      style={{
+                        position: 'relative',
+                        padding: '0.65rem',
+                        borderRadius: '10px',
+                        border: isHigh
+                          ? '2px solid #f43f5e'
+                          : isMedium
+                            ? '1.5px solid rgba(251, 191, 36, 0.75)'
+                            : '1px solid var(--border-color)',
+                        boxShadow: isHigh ? '0 0 0 3px rgba(244, 63, 94, 0.2)' : 'none',
+                        backgroundColor: isHigh
+                          ? 'rgba(244, 63, 94, 0.06)'
+                          : isMedium
+                            ? 'rgba(251, 191, 36, 0.06)'
+                            : 'var(--surface-muted)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '0.5rem',
+                      }}
+                    >
+                      {/* 頁碼與右上角熱度浮動徽章 */}
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.4rem' }}>
+                        <span style={{ fontSize: '0.76rem', fontWeight: 700, color: 'var(--text-main)' }}>
+                          第 {pageGroup.pageNumber} 頁
+                        </span>
+                        {isHigh ? (
+                          <span style={{
+                            fontSize: '0.7rem',
+                            fontWeight: 700,
+                            padding: '0.14rem 0.55rem',
+                            borderRadius: '9999px',
+                            backgroundColor: 'rgba(244, 63, 94, 0.16)',
+                            color: '#f43f5e',
+                            border: '1px solid rgba(244, 63, 94, 0.45)',
+                          }}>
+                            🔥 高頻考點（考過 {hits} 次）
+                          </span>
+                        ) : isMedium ? (
+                          <span style={{
+                            fontSize: '0.7rem',
+                            fontWeight: 700,
+                            padding: '0.14rem 0.55rem',
+                            borderRadius: '9999px',
+                            backgroundColor: 'rgba(234, 179, 8, 0.18)',
+                            color: '#ca8a04',
+                            border: '1px solid rgba(234, 179, 8, 0.5)',
+                          }}>
+                            ⚡ 考過 1 次
+                          </span>
+                        ) : (
+                          <span style={{
+                            fontSize: '0.68rem',
+                            padding: '0.12rem 0.5rem',
+                            borderRadius: '9999px',
+                            backgroundColor: 'var(--surface-color)',
+                            color: 'var(--text-muted)',
+                            border: '1px solid var(--border-color)',
+                          }}>
+                            未考過
+                          </span>
+                        )}
+                      </div>
+
+                      {/* 真實頁面縮圖預覽（點擊跳轉至該頁大圖） */}
+                      <PageThumbnailPreview
+                        documentId={documentId}
+                        fileExtension={fileExtension}
+                        mimeType={previewState?.mimeType}
+                        pageNumber={pageGroup.pageNumber}
+                        previewText={combinedText}
+                        onClick={() => handleJumpToHeatmapPage(pageGroup.pageNumber)}
+                      />
+
+                      {/* 命中考古題出處小標籤 */}
+                      {pageGroup.matchedExams.length > 0 && (
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.3rem' }}>
+                          {pageGroup.matchedExams.map((title, tIdx) => (
+                            <span
+                              key={tIdx}
+                              style={{
+                                fontSize: '0.69rem',
+                                padding: '0.12rem 0.45rem',
+                                borderRadius: '6px',
+                                backgroundColor: 'var(--surface-color)',
+                                color: 'var(--text-main)',
+                                border: '1px solid var(--border-color)',
+                              }}
+                            >
+                              📄 {title}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      {/* 卡片底部操作列：折疊查看解析文字 + 跳轉大圖 */}
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.4rem' }}>
+                        <button
+                          type="button"
+                          onClick={() => setExpandedPageText((prev) => ({
+                            ...prev,
+                            [pageGroup.pageNumber]: !prev[pageGroup.pageNumber],
+                          }))}
+                          style={{
+                            fontSize: '0.7rem',
+                            padding: '0.18rem 0.5rem',
+                            borderRadius: '6px',
+                            backgroundColor: 'var(--surface-color)',
+                            color: 'var(--text-muted)',
+                            border: '1px solid var(--border-color)',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          {isTextOpen ? '▲ 收合解析文字' : '▼ 查看解析文字'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleJumpToHeatmapPage(pageGroup.pageNumber)}
+                          style={{
+                            fontSize: '0.7rem',
+                            padding: '0.18rem 0.5rem',
+                            borderRadius: '6px',
+                            backgroundColor: 'var(--primary-light)',
+                            color: 'var(--primary)',
+                            border: '1px solid var(--primary-border)',
+                            cursor: 'pointer',
+                            fontWeight: 600,
+                          }}
+                        >
+                          📖 檢視第 {pageGroup.pageNumber} 頁大圖
+                        </button>
+                      </div>
+
+                      {isTextOpen && (
+                        <div style={{
+                          fontSize: '0.76rem',
+                          lineHeight: 1.6,
+                          color: 'var(--text-main)',
+                          backgroundColor: 'var(--surface-color)',
+                          border: '1px solid var(--border-color)',
+                          borderRadius: '8px',
+                          padding: '0.55rem 0.7rem',
+                          whiteSpace: 'pre-wrap',
+                          maxHeight: '180px',
+                          overflowY: 'auto',
                         }}>
-                          🔥 高頻考點（考過 {hits} 次）
-                        </span>
-                      ) : isMedium ? (
-                        <span style={{
-                          fontSize: '0.7rem',
-                          fontWeight: 700,
-                          padding: '0.12rem 0.5rem',
-                          borderRadius: '9999px',
-                          backgroundColor: 'rgba(234, 179, 8, 0.16)',
-                          color: '#ca8a04',
-                          border: '1px solid rgba(234, 179, 8, 0.45)',
-                        }}>
-                          ⚡ 考過 1 次
-                        </span>
-                      ) : (
-                        <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>
-                          未考過
-                        </span>
+                          {combinedText}
+                        </div>
                       )}
                     </div>
-                    <div style={{ fontSize: '0.8rem', lineHeight: 1.5, color: 'var(--text-main)', whiteSpace: 'pre-wrap' }}>
-                      {chunk.content}
-                    </div>
-                    {titles.length > 0 && (
-                      <div style={{ fontSize: '0.71rem', color: 'var(--text-muted)', marginTop: '0.35rem' }}>
-                        📝 命中考卷：{titles.join('、')}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
+                  );
+                })
+              )}
             </div>
           )}
 
