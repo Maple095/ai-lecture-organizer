@@ -85,7 +85,7 @@ function MainDashboard() {
   }
 
   return (
-    <Layout fullWidth={activeView === 'workspace' || activeView === 'graph'} headerProps={headerProps}>
+    <Layout fullWidth={activeView === 'workspace' || activeView === 'graph' || activeView === 'study'} headerProps={headerProps}>
       {/* 手機版模式切換條 */}
       <div
         className="mobile-view-bar"
@@ -157,9 +157,7 @@ function MainDashboard() {
       )}
 
       {activeView === 'study' && (
-        <div style={{ maxWidth: '920px', margin: '0 auto' }}>
-          <StudyToolsPanel courses={courses} />
-        </div>
+        <StudyToolsPanel courses={courses} />
       )}
 
       {activeView === 'graph' && (

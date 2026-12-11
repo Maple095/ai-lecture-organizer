@@ -208,8 +208,9 @@ export default function StudyToolsPanel({ courses = [] }) {
   }
 
   return (
-    <div style={{ display: 'flex', gap: '1.25rem', alignItems: 'flex-start' }}>
-      <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+    <div style={{ display: 'flex', flex: 1, minHeight: 'calc(100vh - 61px)', width: '100%', alignItems: 'stretch' }}>
+      <div style={{ flex: 1, minWidth: 0, overflowY: 'auto', padding: '1.5rem 1rem' }}>
+        <div style={{ maxWidth: '920px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
       {/* 控制面板 */}
       <div className="card">
         <h3 style={{ fontSize: '1.1rem', fontWeight: 700, color: 'var(--primary)', marginBottom: '0.35rem' }}>
@@ -406,12 +407,17 @@ export default function StudyToolsPanel({ courses = [] }) {
           )}
         </div>
       )}
+        </div>
       </div>
 
-      <RightPreviewDrawer
-        previewState={previewState}
-        onClose={() => setPreviewState(null)}
-      />
+      {previewState && (
+        <div style={{ position: 'sticky', top: '61px', height: 'calc(100vh - 61px)', flexShrink: 0 }}>
+          <RightPreviewDrawer
+            previewState={previewState}
+            onClose={() => setPreviewState(null)}
+          />
+        </div>
+      )}
     </div>
   );
 }

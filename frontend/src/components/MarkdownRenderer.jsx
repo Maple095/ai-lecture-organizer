@@ -69,10 +69,7 @@ function normalizePlainTextSegment(text) {
     }
   );
 
-  // 4. 將獨立的引用標記 [來源 N] 或 [N] 轉成內部連結，以便在 ReactMarkdown 內渲染為可點擊膠囊
-  out = out.replace(/\[(來源\s*)?(\d+)\](?!\()/g, (full, _prefix, num) => `[${full.slice(1, -1)}](#citation-${num})`);
-
-  // 5. 將時間戳記 [03:25] 或 [1:02:10] 轉為可點擊藍色時間膠囊連結
+  // 4. 將時間戳記 [03:25] 或 [1:02:10] 轉為可點擊藍色時間膠囊連結
   out = out.replace(/\[((?:\d{1,2}:)?\d{1,2}:\d{2})\](?!\()/g, (_, ts) => {
     const secs = parseTimestampToSeconds(ts);
     return `[▶ ${ts}](#ts-${secs})`;
@@ -118,10 +115,92 @@ export function preprocessMarkdownMath(content) {
     .join('');
 }
 
+function transformChildrenWithCitations(children, handleCitationPress, sources) {
+  if (typeof children === 'string') {
+    const parts = children.split(/(\[(?:來源\s*)?\d+\])/g);
+    if (parts.length === 1) return children;
+    return parts.map((part, idx) => {
+      const m = part.match(/^\[(?:來源\s*)?(\d+)\]$/);
+      if (!m) return part;
+      const num = Number(m[1]);
+      const matchedSource = Array.isArray(sources)
+        ? (sources.find((s) => Number(s.citationIndex) === num) || sources[num - 1] || null)
+        : null;
+      return (
+        <button
+          key={`cite-${num}-${idx}`}
+          type="button"
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            handleCitationPress(num, matchedSource);
+          }}
+          className="inline-flex items-center px-2 py-0.5 mx-0.5 rounded-full text-xs font-medium bg-indigo-500/20 text-indigo-300 border border-indigo-400/40 hover:bg-indigo-500/40 hover:text-white cursor-pointer transition select-none"
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            fontWeight: 700,
+            fontSize: '0.72rem',
+            color: 'var(--primary)',
+            backgroundColor: 'var(--primary-light)',
+            border: '1px solid var(--primary-border)',
+            borderRadius: '9999px',
+            padding: '0.05rem 0.45rem',
+            margin: '0 0.18rem',
+            verticalAlign: 'baseline',
+            cursor: 'pointer',
+          }}
+          title={matchedSource
+            ? `點擊查看來源 ${num}：${matchedSource.filename || matchedSource.title || ''}${matchedSource.pageNumber ? ` (第 ${matchedSource.pageNumber} 頁)` : ''}`
+            : `點擊查看來源 ${num} 原文`}
+        >
+          來源 {num}
+        </button>
+      );
+    });
+  }
+
+  if (Array.isArray(children)) {
+    return children.map((child, idx) => (
+      <React.Fragment key={idx}>
+        {transformChildrenWithCitations(child, handleCitationPress, sources)}
+      </React.Fragment>
+    ));
+  }
+
+  if (React.isValidElement(children)) {
+    const tagName = children.type;
+    if (tagName === 'code' || tagName === 'pre' || tagName === 'button' || tagName === 'a') {
+      return children;
+    }
+    if (children.props && children.props.children !== undefined) {
+      return React.cloneElement(children, {
+        ...children.props,
+        children: transformChildrenWithCitations(children.props.children, handleCitationPress, sources),
+      });
+    }
+  }
+
+  return children;
+}
+
 export default function MarkdownRenderer({ content, sources = [], onCitationClick, onTimestampClick }) {
   if (!content) return null;
 
   const processed = preprocessMarkdownMath(content);
+
+  function handleCitationPress(num, matchedSource = null) {
+    const resolved = matchedSource || (Array.isArray(sources)
+      ? (sources.find((s) => Number(s.citationIndex) === num) || sources[num - 1] || null)
+      : null);
+    if (onCitationClick) {
+      onCitationClick(num, sources, resolved);
+    }
+  }
+
+  const wrapWithCitations = (Tag) => ({ children, node: _node, ...props }) => (
+    <Tag {...props}>{transformChildrenWithCitations(children, handleCitationPress, sources)}</Tag>
+  );
 
   return (
     <div className="markdown-body">
@@ -129,44 +208,20 @@ export default function MarkdownRenderer({ content, sources = [], onCitationClic
         remarkPlugins={[remarkGfm, remarkMath]}
         rehypePlugins={[rehypeRaw, [rehypeKatex, { strict: false, throwOnError: false }]]}
         components={{
+          p: wrapWithCitations('p'),
+          li: wrapWithCitations('li'),
+          td: wrapWithCitations('td'),
+          th: wrapWithCitations('th'),
+          blockquote: wrapWithCitations('blockquote'),
+          strong: wrapWithCitations('strong'),
+          em: wrapWithCitations('em'),
+          h1: wrapWithCitations('h1'),
+          h2: wrapWithCitations('h2'),
+          h3: wrapWithCitations('h3'),
+          h4: wrapWithCitations('h4'),
+          h5: wrapWithCitations('h5'),
+          h6: wrapWithCitations('h6'),
           a({ href, children, ...props }) {
-            if (href && href.startsWith('#citation-')) {
-              const num = parseInt(href.replace('#citation-', ''), 10);
-              const matchedSource = Array.isArray(sources)
-                ? (sources.find((s) => s.citationIndex === num) || sources[num - 1] || null)
-                : null;
-              return (
-                <button
-                  type="button"
-                  className="cursor-pointer hover:brightness-110 hover:underline"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    if (onCitationClick) {
-                      onCitationClick(num, sources, matchedSource);
-                    }
-                  }}
-                  title={matchedSource
-                    ? `點擊查看來源 ${num}：${matchedSource.filename || ''}${matchedSource.pageNumber ? ` (第 ${matchedSource.pageNumber} 頁)` : ''}`
-                    : `點擊查看來源 ${num} 原文`}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    fontWeight: 700,
-                    fontSize: '0.72rem',
-                    color: 'var(--primary)',
-                    backgroundColor: 'var(--primary-light)',
-                    border: '1px solid var(--primary-border)',
-                    borderRadius: '9999px',
-                    padding: '0.05rem 0.45rem',
-                    margin: '0 0.18rem',
-                    verticalAlign: 'baseline',
-                    cursor: 'pointer',
-                  }}
-                >
-                  [{children}]
-                </button>
-              );
-            }
             if (href && href.startsWith('#ts-')) {
               const seconds = parseInt(href.replace('#ts-', ''), 10) || 0;
               return (
