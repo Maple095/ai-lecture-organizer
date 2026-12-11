@@ -6,9 +6,9 @@ const { Pool } = pg;
 export const pool = new Pool({
   connectionString: config.db.connectionString,
   ssl: config.db.ssl,
-  max: config.db.max,
-  idleTimeoutMillis: config.db.idleTimeoutMillis,
-  connectionTimeoutMillis: config.db.connectionTimeoutMillis,
+  max: config.db.max ?? 10,
+  idleTimeoutMillis: config.db.idleTimeoutMillis ?? 30000,
+  connectionTimeoutMillis: config.db.connectionTimeoutMillis ?? 10000,
 });
 
 pool.on('error', (err) => {

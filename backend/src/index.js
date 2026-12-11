@@ -5,20 +5,36 @@ import { runMigration } from './db/migrate.js';
 
 const app = createApp();
 
-const PORT = process.env.PORT || config.port || 3000;
+const PORT = Number(process.env.PORT) || config.port || 3000;
 const HOST = '0.0.0.0';
+const MIGRATION_TIMEOUT_MS = 15000;
 
-// 啟動時自動執行冪等資料庫遷移 (Idempotent Migration)
-if (config.env !== 'test') {
+async function runStartupMigration() {
+  if (config.env === 'test') return;
+  console.log('[Startup] Running DB migration...');
+  let timerId;
   try {
-    await runMigration();
+    await Promise.race([
+      runMigration(),
+      new Promise((_, reject) => {
+        timerId = setTimeout(() => {
+          reject(new Error(`Migration timed out after ${MIGRATION_TIMEOUT_MS}ms`));
+        }, MIGRATION_TIMEOUT_MS);
+      }),
+    ]);
+    console.log('[Startup] Migration completed');
   } catch (err) {
     console.error('[Startup Migration Warning] Failed to run automatic migration:', err.message);
+  } finally {
+    if (timerId) clearTimeout(timerId);
   }
 }
 
+// 立即綁定 0.0.0.0 與 PORT，確保 Render 部署在 1 秒內偵測到開放連接埠
 const server = app.listen(PORT, HOST, () => {
-  console.log(`[Server] AI Cloud Lecture Platform backend listening on http://${HOST}:${PORT} (env: ${config.env})`);
+  console.log(`[Server] Listening on 0.0.0.0:${PORT} (env: ${config.env})`);
+  // 於伺服器監聽啟動後非阻塞執行資料庫遷移
+  runStartupMigration();
 });
 
 // 優雅關機處理 (Graceful Shutdown)

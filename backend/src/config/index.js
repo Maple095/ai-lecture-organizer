@@ -16,9 +16,9 @@ export const config = {
   db: {
     connectionString: process.env.DATABASE_URL || 'postgresql://postgres:postgres@localhost:5432/lecture_db',
     ssl: process.env.PGSSL === 'true' ? { rejectUnauthorized: false } : false,
-    max: parseInt(process.env.PGMAX, 10) || 20,
+    max: parseInt(process.env.PGMAX, 10) || 10,
     idleTimeoutMillis: 30000,
-    connectionTimeoutMillis: 5000,
+    connectionTimeoutMillis: 10000,
   },
   
   session: {
