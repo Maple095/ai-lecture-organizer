@@ -45,10 +45,12 @@ function getNodeCardLayout(node) {
       const words = raw.split(/\s+/);
       let line1 = '';
       let line2 = '';
+      let onSecondLine = false;
       for (const w of words) {
-        if (!line1 || measureTextUnits(`${line1} ${w}`) <= totalUnits * 0.56) {
+        if (!onSecondLine && (!line1 || measureTextUnits(`${line1} ${w}`) <= totalUnits * 0.56)) {
           line1 = line1 ? `${line1} ${w}` : w;
         } else {
+          onSecondLine = true;
           line2 = line2 ? `${line2} ${w}` : w;
         }
       }
@@ -67,18 +69,21 @@ function getNodeCardLayout(node) {
 }
 
 /**
- * 強化版防重疊力導向佈局：加大安全距離（>= 165px）與矩形碰撞分離
+ * 緊湊型矩形防重疊力導向佈局：
+ * - 縮短理想連線距離至 190~220px
+ * - 減弱全域斥力並增強向心引力，避免無關節點群過度發散
+ * - 依卡片實際寬高 + 28px 安全邊距進行矩形碰撞分離
  */
 function computeInitialLayout(nodes, edges, cardSizes) {
   const pos = {};
   const n = nodes.length;
   if (n === 0) return pos;
 
-  const width = 1160;
-  const height = 740;
+  const width = 920;
+  const height = 540;
   const cx = width / 2;
   const cy = height / 2;
-  const ringRadius = Math.max(220, Math.min(width, height) * 0.36 + n * 6);
+  const ringRadius = Math.max(150, Math.min(260, 120 + n * 7));
 
   nodes.forEach((node, i) => {
     const angle = (2 * Math.PI * i) / n - Math.PI / 2;
@@ -89,7 +94,8 @@ function computeInitialLayout(nodes, edges, cardSizes) {
   });
 
   const iterations = 110;
-  const k = Math.max(190, Math.sqrt((width * height) / Math.max(1, n)) * 1.05);
+  const linkDistance = 200;
+  const k = 145;
 
   for (let iter = 0; iter < iterations; iter++) {
     const disp = {};
@@ -97,41 +103,51 @@ function computeInitialLayout(nodes, edges, cardSizes) {
       disp[node.id] = { x: 0, y: 0 };
     });
 
-    // 1. 斥力與矩形防碰撞（確保任意兩卡片安全間距 >= 165px）
+    // 1. 適度全域斥力 + 矩形卡片（實際寬高 + 28px 安全間距）碰撞分離
     for (let i = 0; i < n; i++) {
       for (let j = i + 1; j < n; j++) {
         const u = nodes[i].id;
         const v = nodes[j].id;
-        const dx = pos[u].x - pos[v].x;
-        const dy = pos[u].y - pos[v].y;
-        const dist = Math.max(10, Math.hypot(dx, dy));
+        let dx = pos[u].x - pos[v].x;
+        let dy = pos[u].y - pos[v].y;
+        const dist = Math.max(1, Math.hypot(dx, dy));
 
-        const sU = cardSizes[u] || { width: 150, height: 48 };
-        const sV = cardSizes[v] || { width: 150, height: 48 };
-        const minSafeDist = Math.max(165, (sU.width + sV.width) * 0.56);
+        // 溫和的全域排斥力
+        const repForce = (k * k) / (dist * 2.2);
+        disp[u].x += (dx / dist) * repForce;
+        disp[u].y += (dy / dist) * repForce;
+        disp[v].x -= (dx / dist) * repForce;
+        disp[v].y -= (dy / dist) * repForce;
 
-        let force = (k * k) / dist;
-        if (dist < minSafeDist) {
-          force += (minSafeDist - dist) * 4.5;
+        // 矩形卡片防重疊檢測（卡片寬高 + 28px 安全間距）
+        const sU = cardSizes[u] || { width: 165, height: 56 };
+        const sV = cardSizes[v] || { width: 165, height: 56 };
+        const reqW = (sU.width + sV.width) / 2 + 28;
+        const reqH = (sU.height + sV.height) / 2 + 28;
+
+        if (Math.abs(dx) < reqW && Math.abs(dy) < reqH) {
+          const overlapX = reqW - Math.abs(dx);
+          const overlapY = reqH - Math.abs(dy);
+          if (overlapX < overlapY) {
+            const sign = dx >= 0 ? 1 : -1;
+            disp[u].x += sign * overlapX * 0.55;
+            disp[v].x -= sign * overlapX * 0.55;
+          } else {
+            const sign = dy >= 0 ? 1 : -1;
+            disp[u].y += sign * overlapY * 0.55;
+            disp[v].y -= sign * overlapY * 0.55;
+          }
         }
-
-        const fx = (dx / dist) * force;
-        const fy = (dy / dist) * force;
-        disp[u].x += fx;
-        disp[u].y += fy;
-        disp[v].x -= fx;
-        disp[v].y -= fy;
       }
     }
 
-    // 2. 連線彈簧吸引力
+    // 2. 連線彈簧吸引力（理想距離 190~220px）
     for (const edge of edges) {
       if (!pos[edge.source] || !pos[edge.target]) continue;
       const dx = pos[edge.source].x - pos[edge.target].x;
       const dy = pos[edge.source].y - pos[edge.target].y;
-      const dist = Math.max(10, Math.hypot(dx, dy));
-      const idealLen = 210;
-      const force = ((dist - idealLen) * 0.12);
+      const dist = Math.max(1, Math.hypot(dx, dy));
+      const force = (dist - linkDistance) * 0.22;
       const fx = (dx / dist) * force;
       const fy = (dy / dist) * force;
       disp[edge.source].x -= fx;
@@ -140,12 +156,12 @@ function computeInitialLayout(nodes, edges, cardSizes) {
       disp[edge.target].y += fy;
     }
 
-    // 3. 微弱向心重力 + 步長收斂
-    const step = Math.max(3, 32 * (1 - iter / iterations));
+    // 3. 向心引力，將無直接相連節點群適度拉向畫布中心
+    const step = Math.max(3, 28 * (1 - iter / iterations));
     nodes.forEach((node) => {
       const id = node.id;
-      disp[id].x += (cx - pos[id].x) * 0.03;
-      disp[id].y += (cy - pos[id].y) * 0.03;
+      disp[id].x += (cx - pos[id].x) * 0.085;
+      disp[id].y += (cy - pos[id].y) * 0.085;
       const d = Math.max(1, Math.hypot(disp[id].x, disp[id].y));
       pos[id].x += (disp[id].x / d) * Math.min(d, step);
       pos[id].y += (disp[id].y / d) * Math.min(d, step);
@@ -156,7 +172,7 @@ function computeInitialLayout(nodes, edges, cardSizes) {
 }
 
 /**
- * 計算節點邊界框並自動置中縮放至最適合視窗大小
+ * 計算節點邊界框並自動置中縮放至可視視窗中央（上方與左右留 60px，下方留 100px 避開 HUD）
  */
 function computeFitView(nodes, pos, cardSizes) {
   if (!nodes || nodes.length === 0) {
@@ -171,32 +187,40 @@ function computeFitView(nodes, pos, cardSizes) {
   for (const node of nodes) {
     const p = pos[node.id];
     if (!p) continue;
-    const size = cardSizes[node.id] || { width: 150, height: 48 };
-    minX = Math.min(minX, p.x - size.width / 2 - 24);
-    maxX = Math.max(maxX, p.x + size.width / 2 + 24);
-    minY = Math.min(minY, p.y - size.height / 2 - 24);
-    maxY = Math.max(maxY, p.y + size.height / 2 + 24);
+    const size = cardSizes[node.id] || { width: 165, height: 56 };
+    minX = Math.min(minX, p.x - size.width / 2);
+    maxX = Math.max(maxX, p.x + size.width / 2);
+    minY = Math.min(minY, p.y - size.height / 2);
+    maxY = Math.max(maxY, p.y + size.height / 2);
   }
 
   if (!Number.isFinite(minX)) {
     return { zoom: 1, pan: { x: 0, y: 0 } };
   }
 
-  const boxW = Math.max(180, maxX - minX);
-  const boxH = Math.max(140, maxY - minY);
-  const padding = 64;
+  const padLeft = 60;
+  const padRight = 60;
+  const padTop = 60;
+  const padBottom = 100;
+  const availW = VIEWBOX_W - padLeft - padRight;
+  const availH = VIEWBOX_H - padTop - padBottom;
+
+  const boxW = Math.max(160, maxX - minX);
+  const boxH = Math.max(120, maxY - minY);
   const fitZoom = Math.min(
-    1.3,
-    Math.max(0.4, Math.min((VIEWBOX_W - padding) / boxW, (VIEWBOX_H - padding) / boxH))
+    1.0,
+    Math.max(0.45, Math.min(availW / boxW, availH / boxH))
   );
   const centerX = (minX + maxX) / 2;
   const centerY = (minY + maxY) / 2;
+  const targetCenterX = padLeft + availW / 2;
+  const targetCenterY = padTop + availH / 2;
 
   return {
     zoom: Number(fitZoom.toFixed(3)),
     pan: {
-      x: VIEWBOX_W / 2 - centerX * fitZoom,
-      y: VIEWBOX_H / 2 - centerY * fitZoom,
+      x: targetCenterX - centerX * fitZoom,
+      y: targetCenterY - centerY * fitZoom,
     },
   };
 }
@@ -864,18 +888,24 @@ export default function ConceptGraphView({ courses = [] }) {
 
           {/* 右下角半透明懸浮控制列 (HUD) 與圖例 */}
           {nodes.length > 0 && (
-            <div style={{
-              position: 'absolute',
-              right: '1rem',
-              bottom: '1rem',
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'flex-end',
-              gap: '0.45rem',
-              zIndex: 15,
-            }}>
+            <div
+              className="right-4 bottom-4"
+              style={{
+                position: 'absolute',
+                right: '16px',
+                bottom: '16px',
+                maxWidth: 'calc(100% - 32px)',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'flex-end',
+                gap: '0.45rem',
+                zIndex: 15,
+              }}
+            >
               <div style={{
                 display: 'inline-flex',
+                flexWrap: 'wrap',
+                justifyContent: 'flex-end',
                 alignItems: 'center',
                 gap: '0.35rem',
                 padding: '0.4rem 0.55rem',
