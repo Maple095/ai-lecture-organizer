@@ -29,7 +29,12 @@ export function resolveChatCompletionUrl(baseUrl) {
     sanitized = 'https://api.openai.com/v1';
   }
 
-  // 3. Groq 缺少 /openai/v1 自動補全
+  // 3. Anthropic Claude 缺少 /v1 自動補全
+  if (sanitized === 'https://api.anthropic.com') {
+    sanitized = 'https://api.anthropic.com/v1';
+  }
+
+  // 4. Groq 缺少 /openai/v1 自動補全
   if (sanitized === 'https://api.groq.com') {
     sanitized = 'https://api.groq.com/openai/v1';
   }
@@ -213,19 +218,6 @@ export class AiProviderAdapter {
       });
 
       if (!response.ok) {
-        // 若供應商不支援 response_format: json_object (HTTP 400/422)，自動降級移除該參數重試
-        if (responseFormat && (response.status === 400 || response.status === 422)) {
-          console.warn(`[AI Provider] response_format rejected (HTTP ${response.status}), falling back without response_format`);
-          return await this.generateChatCompletion({
-            messages,
-            temperature,
-            maxTokens,
-            modelOverride,
-            timeoutMs,
-            responseFormat: null,
-          });
-        }
-
         let errMessage = `HTTP ${response.status} ${response.statusText}`;
         try {
           const errJson = await response.json();

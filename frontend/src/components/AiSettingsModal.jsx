@@ -6,10 +6,24 @@ export const AI_CONFIG_STORAGE_KEY = 'ai_lecture_organizer_ai_config';
 const PROVIDER_PRESETS = {
   gemini: {
     label: 'Google Gemini',
-    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai/',
-    models: ['gemini-3.8-flash', 'gemini-3.5-flash-lite'],
-    defaultModel: 'gemini-3.8-flash',
-    hint: '支援 Google AI Studio API Key (AIzaSy...)，自動套用 OpenAI 相容端點。',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    models: ['gemini-2.5-flash', 'gemini-2.5-pro'],
+    defaultModel: 'gemini-2.5-flash',
+    hint: 'Google 官方多模態模型，支援 AIza... 金鑰。',
+  },
+  claude: {
+    label: 'Claude',
+    baseUrl: 'https://api.anthropic.com/v1',
+    models: ['claude-sonnet-4-6', 'claude-haiku-4-5-20251001'],
+    defaultModel: 'claude-sonnet-4-6',
+    hint: 'Anthropic Claude 系列模型，支援 sk-ant-... 金鑰。',
+  },
+  gpt: {
+    label: 'GPT',
+    baseUrl: 'https://api.openai.com/v1',
+    models: ['gpt-4o-mini', 'gpt-4.1'],
+    defaultModel: 'gpt-4o-mini',
+    hint: 'OpenAI 官方 GPT 系列模型，支援 sk-... 金鑰。',
   },
   groq: {
     label: 'Groq',
@@ -18,21 +32,16 @@ const PROVIDER_PRESETS = {
     defaultModel: 'openai/gpt-oss-120b',
     hint: '超高速推論平台，支援 gsk_... 金鑰。',
   },
-  openrouter: {
-    label: 'OpenRouter',
-    baseUrl: 'https://openrouter.ai/api/v1',
-    models: ['openrouter/free'],
-    defaultModel: 'openrouter/free',
-    hint: '多模型路由聚合平台，支援 sk-or-... 金鑰。',
-  },
-  custom: {
-    label: '自訂 (Custom)',
-    baseUrl: '',
-    models: [],
-    defaultModel: 'gpt-4o-mini',
-    hint: '自由填入任何 OpenAI 相容端點（OpenAI、DeepSeek、Ollama 等）。',
-  },
 };
+
+export function detectProviderFromBaseUrl(baseUrl, fallbackProvider = 'gpt') {
+  const url = (baseUrl || '').toLowerCase();
+  if (url.includes('generativelanguage.googleapis.com')) return 'gemini';
+  if (url.includes('api.anthropic.com')) return 'claude';
+  if (url.includes('api.openai.com')) return 'gpt';
+  if (url.includes('api.groq.com')) return 'groq';
+  return PROVIDER_PRESETS[fallbackProvider] ? fallbackProvider : 'gpt';
+}
 
 export function readStoredAiSettings() {
   try {
@@ -40,11 +49,12 @@ export function readStoredAiSettings() {
     if (raw) {
       const parsed = JSON.parse(raw);
       const rawModel = typeof parsed.model === 'string' ? parsed.model : 'gpt-4o-mini';
+      const baseUrl = (parsed.baseUrl || '').trim();
       return {
-        provider: parsed.provider || 'custom',
+        provider: detectProviderFromBaseUrl(baseUrl, parsed.provider || 'gpt'),
         apiKey: (parsed.apiKey || '').trim(),
-        baseUrl: (parsed.baseUrl || '').trim(),
-        model: (/^gemini-(1\.5|2\.5)/.test(rawModel) ? 'gemini-3.8-flash' : rawModel).trim() || 'gpt-4o-mini',
+        baseUrl,
+        model: (/^gemini-1\.5/.test(rawModel) ? 'gemini-2.5-flash' : rawModel).trim() || 'gpt-4o-mini',
       };
     }
   } catch {
@@ -53,18 +63,20 @@ export function readStoredAiSettings() {
 
   // 向下相容舊版 sessionStorage
   const savedModel = sessionStorage.getItem('custom_ai_model') || 'gpt-4o-mini';
+  const savedBaseUrl = (sessionStorage.getItem('custom_ai_base_url') || '').trim();
   return {
-    provider: sessionStorage.getItem('custom_ai_provider') || 'custom',
+    provider: detectProviderFromBaseUrl(savedBaseUrl, sessionStorage.getItem('custom_ai_provider') || 'gpt'),
     apiKey: (sessionStorage.getItem('custom_ai_api_key') || '').trim(),
-    baseUrl: (sessionStorage.getItem('custom_ai_base_url') || '').trim(),
-    model: (/^gemini-(1\.5|2\.5)/.test(savedModel) ? 'gemini-3.8-flash' : savedModel).trim(),
+    baseUrl: savedBaseUrl,
+    model: (/^gemini-1\.5/.test(savedModel) ? 'gemini-2.5-flash' : savedModel).trim(),
   };
 }
 
-export function saveStoredAiSettings({ provider = 'custom', baseUrl = '', apiKey = '', model = 'gpt-4o-mini' }) {
+export function saveStoredAiSettings({ provider = 'gpt', baseUrl = '', apiKey = '', model = 'gpt-4o-mini' }) {
+  const normalizedBaseUrl = (baseUrl || '').trim();
   const normalized = {
-    provider,
-    baseUrl: (baseUrl || '').trim(),
+    provider: detectProviderFromBaseUrl(normalizedBaseUrl, provider),
+    baseUrl: normalizedBaseUrl,
     apiKey: (apiKey || '').trim(),
     model: (model || '').trim() || 'gpt-4o-mini',
   };
@@ -81,7 +93,7 @@ export function clearStoredAiSettings() {
 }
 
 export default function AiSettingsModal({ isOpen, onClose, onSaved }) {
-  const [provider, setProvider] = useState('custom');
+  const [provider, setProvider] = useState('gpt');
   const [apiKey, setApiKey] = useState('');
   const [baseUrl, setBaseUrl] = useState('');
   const [model, setModel] = useState('gpt-4o-mini');
@@ -107,12 +119,11 @@ export default function AiSettingsModal({ isOpen, onClose, onSaved }) {
 
   function applyPreset(key) {
     const preset = PROVIDER_PRESETS[key];
+    if (!preset) return;
     setProvider(key);
     setTestResult(null);
-    if (key !== 'custom') {
-      setBaseUrl(preset.baseUrl);
-      setModel(preset.defaultModel);
-    }
+    setBaseUrl(preset.baseUrl);
+    setModel(preset.defaultModel);
   }
 
   function persistSettings() {
@@ -133,14 +144,14 @@ export default function AiSettingsModal({ isOpen, onClose, onSaved }) {
 
   function handleClearSaved() {
     clearStoredAiSettings();
-    setProvider('custom');
+    setProvider('gpt');
     setApiKey('');
     setBaseUrl('');
     setModel('gpt-4o-mini');
     setHasSavedKey(false);
     setShowApiKey(false);
     setTestResult({ ok: true, message: '已清除本機瀏覽器記憶的金鑰與設定。' });
-    if (onSaved) onSaved({ provider: 'custom', apiKey: '', baseUrl: '', model: 'gpt-4o-mini' });
+    if (onSaved) onSaved({ provider: 'gpt', apiKey: '', baseUrl: '', model: 'gpt-4o-mini' });
   }
 
   async function handleTestConnection() {
@@ -194,7 +205,7 @@ export default function AiSettingsModal({ isOpen, onClose, onSaved }) {
     }
   }
 
-  const activePreset = PROVIDER_PRESETS[provider] || PROVIDER_PRESETS.custom;
+  const activePreset = PROVIDER_PRESETS[provider] || PROVIDER_PRESETS.gpt;
 
   return (
     <div
