@@ -6,6 +6,7 @@ import { searchService } from '../src/services/searchService.js';
 import { AiProviderAdapter } from '../src/ai/providerAdapter.js';
 import { normalizeDocCategory } from '../src/services/documentService.js';
 import { extractExamQuestions } from '../src/services/heatmapService.js';
+import { safeParseLLMJson } from '../src/utils/jsonHelper.js';
 
 describe('Analytics Heatmap & Concept Graph API Tests', () => {
   const mockUserId = 'analytics-user-uuid-1';
@@ -310,5 +311,54 @@ describe('Analytics Heatmap & Concept Graph API Tests', () => {
     expect(getRes.status).toBe(200);
     expect(getRes.body.data.graphId).toBe('graph-1');
     expect(getRes.body.data.nodes).toHaveLength(2);
+  });
+
+  test('safeParseLLMJson handles Markdown fences, trailing commas, LaTeX backslashes, and truncated JSON', () => {
+    const dirty = '以下是結果：\n```json\n{"nodes":[{"id":"n1","label":"公式 \\frac{a}{b} \\neq 0","summary":"第一行\n第二行",},],"edges":[],}\n```\n希望有幫助！';
+    const parsed = safeParseLLMJson(dirty);
+    expect(parsed.nodes).toHaveLength(1);
+    expect(parsed.nodes[0].label).toContain('\\frac{a}{b}');
+    expect(parsed.nodes[0].summary).toBe('第一行\n第二行');
+
+    const truncated = '{"nodes":[{"id":"n1","label":"節點1","summary":"完整"},{"id":"n2","label":"截斷';
+    const repaired = safeParseLLMJson(truncated);
+    expect(Array.isArray(repaired.nodes)).toBe(true);
+    expect(repaired.nodes.length).toBeGreaterThanOrEqual(1);
+    expect(repaired.nodes[0].id).toBe('n1');
+  });
+
+  test('POST /api/analytics/graph/build retries once with temperature=0.2 if first LLM JSON fails', async () => {
+    const validNodes = [{ id: 'n1', label: '雜湊表', category: '資料結構', importance: 5, summary: 'O(1) 查詢結構' }];
+    jest.spyOn(pool, 'query').mockImplementation(async (sql) => {
+      if (typeof sql === 'string' && sql.includes('FROM document_chunks c')) {
+        return {
+          rowCount: 1,
+          rows: [{ id: 'c1', document_id: 'doc-1', chunk_index: 0, page_number: 1, exam_hit_count: 0, original_filename: 'hash.pdf', course_name: '資結', content: '雜湊表介紹' }],
+        };
+      }
+      if (typeof sql === 'string' && sql.includes('SELECT id FROM concept_graphs')) {
+        return { rowCount: 0, rows: [] };
+      }
+      if (typeof sql === 'string' && sql.includes('INSERT INTO concept_graphs')) {
+        return {
+          rowCount: 1,
+          rows: [{ id: 'graph-retry-1', user_id: mockUserId, course_id: null, nodes_json: validNodes, edges_json: [], updated_at: '2026-12-11T00:00:00Z' }],
+        };
+      }
+      return { rowCount: 0, rows: [] };
+    });
+
+    const spy = jest.spyOn(AiProviderAdapter.prototype, 'generateChatCompletion')
+      .mockResolvedValueOnce({ model: 'gemini-3.8-flash', content: '無法解析的純文字回覆' })
+      .mockResolvedValueOnce({ model: 'gemini-3.8-flash', content: JSON.stringify({ nodes: validNodes, edges: [] }) });
+
+    const res = await request(authApp)
+      .post('/api/analytics/graph/build')
+      .send({ apiKey: 'test-key' });
+
+    expect(res.status).toBe(200);
+    expect(res.body.data.graphId).toBe('graph-retry-1');
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(spy.mock.calls[1][0].temperature).toBe(0.2);
   });
 });

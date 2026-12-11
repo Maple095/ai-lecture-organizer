@@ -1,6 +1,7 @@
 import { v4 as uuidv4 } from 'uuid';
 import { query } from '../db/index.js';
 import { resolveAiProvider, callCompletionWithRetry } from './aiService.js';
+import { safeParseLLMJson } from '../utils/jsonHelper.js';
 
 function normalizeCourseId(courseId) {
   if (!courseId || courseId === 'all' || courseId === 'uncategorized') return null;
@@ -12,19 +13,11 @@ export function parseConceptGraphJson(rawText, fallbackChunks = []) {
     return { nodes: [], edges: [] };
   }
 
-  const cleaned = rawText
-    .replace(/```json\s*/gi, '')
-    .replace(/```\s*/g, '')
-    .trim();
-
   let parsed = null;
   try {
-    parsed = JSON.parse(cleaned);
+    parsed = safeParseLLMJson(rawText);
   } catch {
-    const objMatch = cleaned.match(/\{[\s\S]*\}/);
-    if (objMatch) {
-      parsed = JSON.parse(objMatch[0]);
-    }
+    return { nodes: [], edges: [] };
   }
 
   const rawNodes = Array.isArray(parsed?.nodes) ? parsed.nodes : [];
@@ -49,7 +42,7 @@ export function parseConceptGraphJson(rawText, fallbackChunks = []) {
         label: String(n.label || id).trim(),
         category: String(n.category || defaultChunk.course_name || defaultChunk.original_filename || '一般講義').trim(),
         importance,
-        summary: String(n.summary || '').trim().slice(0, 60),
+        summary: String(n.summary || '').trim().slice(0, 40),
         sourceDocId: n.sourceDocId || defaultChunk.document_id || null,
         sourceDocTitle: String(n.sourceDocTitle || defaultChunk.original_filename || '').trim(),
         pageNumber: n.pageNumber != null ? (Number(n.pageNumber) || null) : (defaultChunk.page_number ?? null),
@@ -134,8 +127,12 @@ export async function buildConceptGraph({
   const provider = resolveAiProvider({ apiKey, baseUrl, model });
 
   const systemPrompt = `你是一位擅長知識工程與教材結構化的教授。
-請從下方跨講義／跨課程的代表性內容中，萃取出 12 到 25 個核心概念節點（nodes）與其邏輯關聯邊（edges）。
-請只回傳純 JSON 物件，格式如下：
+請從下方跨講義／跨課程的代表性內容中，萃取出 10 到 15 個最核心的概念節點（nodes）與其邏輯關聯邊（edges）。
+請嚴格遵守以下 JSON 輸出規則：
+1. 只回傳合法純 JSON 物件，禁止任何 Markdown 圍欄或額外說明文字。
+2. 每個節點的 summary 必須控制在 30 字以內的精簡純文字。
+3. 嚴禁在 JSON 字串值內部使用雙引號（"）、換行符號或反斜線（\\）跳脫。
+格式如下：
 {
   "nodes": [
     {
@@ -143,7 +140,7 @@ export async function buildConceptGraph({
       "label": "概念名稱",
       "category": "所屬課程或講義名稱",
       "importance": 5,
-      "summary": "50字內精簡定義",
+      "summary": "30字內純文字定義",
       "sourceDocId": "對應的 docId",
       "sourceDocTitle": "對應講義檔名",
       "pageNumber": 1,
@@ -160,16 +157,41 @@ export async function buildConceptGraph({
 }
 注意：relation 請使用如「前置基礎」、「演進為」、「應用於」、「對比差異」、「包含」等簡潔關係詞。`;
 
-  const aiResult = await callCompletionWithRetry(provider, {
+  let aiResult = await callCompletionWithRetry(provider, {
     messages: [
       { role: 'system', content: systemPrompt },
       { role: 'user', content: `【講義代表性內容】：\n${contextText}` },
     ],
     temperature: 0.3,
-    maxTokens: 2800,
+    maxTokens: 4096,
+    responseFormat: { type: 'json_object' },
   });
 
-  const { nodes, edges } = parseConceptGraphJson(aiResult.content, chunks);
+  let { nodes, edges } = parseConceptGraphJson(aiResult.content, chunks);
+
+  // 若第一次 JSON 解析失敗或無有效節點，自動降低 temperature 至 0.2 重試 1 次
+  if (nodes.length === 0) {
+    console.warn('[Graph Service] Initial LLM JSON parse yielded 0 nodes, retrying once with temperature=0.2...');
+    aiResult = await callCompletionWithRetry(provider, {
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: `【講義代表性內容】：\n${contextText}` },
+      ],
+      temperature: 0.2,
+      maxTokens: 4096,
+      responseFormat: { type: 'json_object' },
+    });
+    const retryParsed = parseConceptGraphJson(aiResult.content, chunks);
+    nodes = retryParsed.nodes;
+    edges = retryParsed.edges;
+  }
+
+  if (nodes.length === 0) {
+    const err = new Error('AI 生成知識圖譜格式異常，請稍後再試或縮小選定的講義範圍');
+    err.code = 'GRAPH_JSON_PARSE_FAILED';
+    err.status = 502;
+    throw err;
+  }
 
   // 依 (user_id, course_id) 更新或新建圖譜記錄
   let existingRes;

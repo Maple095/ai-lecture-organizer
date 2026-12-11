@@ -78,7 +78,7 @@ export class AiProviderAdapter {
    * @param {number} [params.maxTokens=1500]
    * @returns {Promise<{ content: string, usage: Object, model: string }>}
    */
-  async generateChatCompletion({ messages, temperature = 0.2, maxTokens = 1500, modelOverride = null, timeoutMs = 30000 }) {
+  async generateChatCompletion({ messages, temperature = 0.2, maxTokens = 1500, modelOverride = null, timeoutMs = 30000, responseFormat = null }) {
     if (!this.apiKey) {
       throw new Error('MISSING_API_KEY: 未設定 DEFAULT_AI_API_KEY / OPENAI_API_KEY 環境變數，且未於前端提供自訂 API Key');
     }
@@ -100,6 +100,9 @@ export class AiProviderAdapter {
       temperature,
       max_tokens: maxTokens,
     };
+    if (responseFormat) {
+      payload.response_format = responseFormat;
+    }
 
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
@@ -116,6 +119,19 @@ export class AiProviderAdapter {
       });
 
       if (!response.ok) {
+        // 若供應商不支援 response_format: json_object (HTTP 400/422)，自動降級移除該參數重試
+        if (responseFormat && (response.status === 400 || response.status === 422)) {
+          console.warn(`[AI Provider] response_format rejected (HTTP ${response.status}), falling back without response_format`);
+          return await this.generateChatCompletion({
+            messages,
+            temperature,
+            maxTokens,
+            modelOverride,
+            timeoutMs,
+            responseFormat: null,
+          });
+        }
+
         let errMessage = `HTTP ${response.status} ${response.statusText}`;
         let details = null;
         try {
@@ -197,6 +213,19 @@ export class AiProviderAdapter {
       });
 
       if (!response.ok) {
+        // 若供應商不支援 response_format: json_object (HTTP 400/422)，自動降級移除該參數重試
+        if (responseFormat && (response.status === 400 || response.status === 422)) {
+          console.warn(`[AI Provider] response_format rejected (HTTP ${response.status}), falling back without response_format`);
+          return await this.generateChatCompletion({
+            messages,
+            temperature,
+            maxTokens,
+            modelOverride,
+            timeoutMs,
+            responseFormat: null,
+          });
+        }
+
         let errMessage = `HTTP ${response.status} ${response.statusText}`;
         try {
           const errJson = await response.json();

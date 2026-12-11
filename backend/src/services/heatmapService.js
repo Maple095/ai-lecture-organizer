@@ -1,6 +1,7 @@
 import { query } from '../db/index.js';
 import { searchService } from './searchService.js';
 import { resolveAiProvider, callCompletionWithRetry } from './aiService.js';
+import { safeParseLLMJson } from '../utils/jsonHelper.js';
 
 function normalizeCourseScope(courseId) {
   if (!courseId || courseId === 'all') return null;
@@ -259,19 +260,12 @@ export async function getDocumentHeatmap({ userId, documentId }) {
 
 export function parsePredictionsJson(rawText) {
   if (!rawText || typeof rawText !== 'string') return [];
-  const cleaned = rawText
-    .replace(/```json\s*/gi, '')
-    .replace(/```\s*/g, '')
-    .trim();
 
   let parsed = null;
   try {
-    parsed = JSON.parse(cleaned);
+    parsed = safeParseLLMJson(rawText);
   } catch {
-    const arrMatch = cleaned.match(/\[[\s\S]*\]/);
-    if (arrMatch) {
-      parsed = JSON.parse(arrMatch[0]);
-    }
+    return [];
   }
 
   const list = Array.isArray(parsed)
