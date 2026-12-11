@@ -2,7 +2,7 @@ import React, { useState, useRef, useEffect, useCallback } from 'react';
 import MarkdownRenderer from './MarkdownRenderer';
 import InteractiveQuizCard from './InteractiveQuizCard';
 import InteractiveFlashcard from './InteractiveFlashcard';
-import RightPreviewDrawer from './RightPreviewDrawer';
+import RightPreviewDrawer, { formatSourceSnippet } from './RightPreviewDrawer';
 import { readStoredAiSettings } from './AiSettingsModal';
 import { apiFetch, isVideoDocument } from '../utils/api';
 
@@ -996,39 +996,89 @@ export default function AiChatPanel({
                         )}
                       </div>
 
-                      {/* 引用膠囊標籤列 */}
+                      {/* 引用來源橫向卡片列表 */}
                       {!isUser && Array.isArray(msg.citations) && msg.citations.length > 0 && (
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem', marginTop: '0.5rem' }}>
-                          {msg.citations.map((c, cIdx) => {
-                            const pageNum = c.pageNumber ?? c.sourceLocation?.pageNumber ?? c.sourceLocation?.slideNumber;
-                            return (
-                              <button
-                                key={cIdx}
-                                type="button"
-                                onClick={() => openCitationInDrawer(c, relatedUserQuestion)}
-                                style={{
-                                  display: 'inline-flex',
-                                  alignItems: 'center',
-                                  gap: '0.35rem',
-                                  padding: '0.25rem 0.65rem',
-                                  borderRadius: '9999px',
-                                  fontSize: '0.74rem',
-                                  backgroundColor: 'var(--surface-color)',
-                                  border: '1px solid var(--primary-border)',
-                                  color: 'var(--text-main)',
-                                }}
-                                title="點擊於右側面板對照講義原文"
-                              >
-                                <span style={{ fontWeight: 700, color: 'var(--primary)' }}>[{c.citationIndex}]</span>
-                                <span style={{ maxWidth: '180px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                  {c.filename}
-                                </span>
-                                {pageNum && (
-                                  <span style={{ color: 'var(--primary)', fontWeight: 600 }}>p.{pageNum}</span>
-                                )}
-                              </button>
-                            );
-                          })}
+                        <div style={{ marginTop: '0.6rem', width: '100%' }}>
+                          <div style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--text-muted)', marginBottom: '0.35rem' }}>
+                            📚 參考來源
+                          </div>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
+                            {msg.citations.map((c, cIdx) => {
+                              const pageNum = c.pageNumber ?? c.sourceLocation?.pageNumber ?? c.sourceLocation?.slideNumber;
+                              const cleanedPreview = formatSourceSnippet(c.snippet || '');
+                              const shortPreview = cleanedPreview.length > 60
+                                ? `${cleanedPreview.slice(0, 60)}...`
+                                : cleanedPreview;
+                              return (
+                                <button
+                                  key={cIdx}
+                                  type="button"
+                                  onClick={() => openCitationInDrawer(c, relatedUserQuestion)}
+                                  style={{
+                                    display: 'flex',
+                                    flexDirection: 'column',
+                                    alignItems: 'flex-start',
+                                    gap: '0.28rem',
+                                    padding: '0.5rem 0.7rem',
+                                    borderRadius: '10px',
+                                    fontSize: '0.74rem',
+                                    backgroundColor: 'var(--surface-color)',
+                                    border: '1px solid var(--border-color)',
+                                    color: 'var(--text-main)',
+                                    textAlign: 'left',
+                                    width: '230px',
+                                    maxWidth: '100%',
+                                    cursor: 'pointer',
+                                  }}
+                                  title="點擊於右側面板對照講義原文"
+                                >
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', width: '100%' }}>
+                                    <span style={{
+                                      fontWeight: 700,
+                                      color: 'var(--primary)',
+                                      backgroundColor: 'var(--primary-light)',
+                                      border: '1px solid var(--primary-border)',
+                                      borderRadius: '9999px',
+                                      padding: '0.05rem 0.4rem',
+                                      fontSize: '0.7rem',
+                                      flexShrink: 0,
+                                    }}>
+                                      [{c.citationIndex}]
+                                    </span>
+                                    <span style={{ fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>
+                                      📄 {c.filename}
+                                    </span>
+                                    {pageNum && (
+                                      <span style={{
+                                        color: 'var(--primary)',
+                                        fontWeight: 600,
+                                        fontSize: '0.68rem',
+                                        backgroundColor: 'var(--surface-muted)',
+                                        padding: '0.05rem 0.35rem',
+                                        borderRadius: '6px',
+                                        flexShrink: 0,
+                                      }}>
+                                        第 {pageNum} 頁
+                                      </span>
+                                    )}
+                                  </div>
+                                  {shortPreview && (
+                                    <div style={{
+                                      fontSize: '0.71rem',
+                                      color: 'var(--text-muted)',
+                                      lineHeight: 1.45,
+                                      display: '-webkit-box',
+                                      WebkitLineClamp: 2,
+                                      WebkitBoxOrient: 'vertical',
+                                      overflow: 'hidden',
+                                    }}>
+                                      {shortPreview}
+                                    </div>
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
                         </div>
                       )}
                     </div>

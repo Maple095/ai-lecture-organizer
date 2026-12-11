@@ -46,24 +46,28 @@ function normalizeMathInner(inner) {
   return s;
 }
 
-function repairLatexSegment(segment) {
-  let out = segment;
+function normalizePlainTextSegment(text) {
+  let out = text;
 
-  // 1. 將 \[ ... \] 轉為區塊公式 $$ ... $$，將 \( ... \) 轉為行內公式 $ ... $
-  out = out.replace(/\\\[([\s\S]*?)\\\]/g, (_, inner) => `\n$$\n${inner.trim()}\n$$\n`);
-  out = out.replace(/\\\(([\s\S]*?)\\\)/g, (_, inner) => `$${inner.trim()}$`);
+  // 1. 保險機制：對於公式外圍偶爾漏包 $ 的不等號算式（如 N /= 2000 或 a != b），轉為行內 LaTeX
+  out = out.replace(
+    /([A-Za-z0-9_)\]}])\s*(?:\/=|!=)\s*([A-Za-z0-9_(\[{])/g,
+    '$$$1 \\neq $2$$'
+  );
 
-  // 2. 針對 $$ ... $$ 與 $ ... $ 公式區塊內部進行符號與反斜線正規化
-  out = out.replace(/\$\$([\s\S]*?)\$\$|(?<!\\)\$([^$\n]+?)(?<!\\)\$/g, (_match, blockInner, inlineInner) => {
-    if (blockInner !== undefined) {
-      return `$$${normalizeMathInner(blockInner)}$$`;
-    }
-    return `$${normalizeMathInner(inlineInner)}$`;
-  });
-
-  // 3. 補回段落中裸露（未包裹 $）的帶大括號指令 (例如 binom{n}{k} -> \binom{n}{k}、frac{a}{b} -> \frac{a}{b})
+  // 2. 補回段落中裸露（未包裹 $）的帶大括號指令 (例如 binom{n}{k} -> \binom{n}{k}、frac{a}{b} -> \frac{a}{b})
   const bracePattern = new RegExp(`(?<!\\\\)\\b(${LATEX_BRACE_COMMANDS.join('|')})\\s*\\{`, 'g');
   out = out.replace(bracePattern, '\\$1{');
+
+  // 3. 統一全形【來源 N】與【N】為半形 [來源 N]，並移除外層冗長括號（如「（見【來源 1】與【來源 2】）」）
+  out = out.replace(/【\s*(?:來源\s*)?(\d+)\s*】/g, '[來源 $1]');
+  out = out.replace(
+    /[（(]\s*(?:見|參考|詳見|如)?\s*((?:\[(?:來源\s*)?\d+\](?:\s*[與和及、,]\s*)?)+)\s*[)）]/g,
+    (_full, innerGroup) => {
+      const nums = Array.from(innerGroup.matchAll(/\[(?:來源\s*)?(\d+)\]/g)).map((m) => `[來源 ${m[1]}]`);
+      return nums.length > 0 ? ` ${nums.join(' ')}` : _full;
+    }
+  );
 
   // 4. 將獨立的引用標記 [來源 N] 或 [N] 轉成內部連結，以便在 ReactMarkdown 內渲染為可點擊膠囊
   out = out.replace(/\[(來源\s*)?(\d+)\](?!\()/g, (full, _prefix, num) => `[${full.slice(1, -1)}](#citation-${num})`);
@@ -75,6 +79,28 @@ function repairLatexSegment(segment) {
   });
 
   return out;
+}
+
+function repairLatexSegment(segment) {
+  let out = segment;
+
+  // 1. 將 \[ ... \] 轉為區塊公式 $$ ... $$，將 \( ... \) 轉為行內公式 $ ... $
+  out = out.replace(/\\\[([\s\S]*?)\\\]/g, (_, inner) => `\n$$\n${inner.trim()}\n$$\n`);
+  out = out.replace(/\\\(([\s\S]*?)\\\)/g, (_, inner) => `$${inner.trim()}$`);
+
+  // 2. 使用單一聯合正則同時匹配 $$ ... $$ 區塊公式與 $ ... $ 行內公式，避免拆壞雙錢字號
+  const mathParts = out.split(/(\$\$[\s\S]+?\$\$|\$[^$\n]+?\$)/g);
+  return mathParts
+    .map((part, idx) => {
+      if (idx % 2 === 1) {
+        if (part.startsWith('$$') && part.endsWith('$$')) {
+          return `$$${normalizeMathInner(part.slice(2, -2))}$$`;
+        }
+        return `$${normalizeMathInner(part.slice(1, -1))}$`;
+      }
+      return normalizePlainTextSegment(part);
+    })
+    .join('');
 }
 
 /**

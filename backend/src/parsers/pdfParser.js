@@ -128,6 +128,13 @@ export class PdfParser extends BaseParser {
       });
     }
 
+    // 清理 PDF 常見數學字型亂碼（如不等號 /= 轉為 ≠）
+    const cleanPdfMathText = (str) => (typeof str === 'string' ? str.replace(/\/=/g, '≠') : '');
+    fullText = cleanPdfMathText(fullText);
+    for (const sec of sections) {
+      sec.text = cleanPdfMathText(sec.text);
+    }
+
     return {
       parserType: this.parserType,
       parserVersion: this.parserVersion,
