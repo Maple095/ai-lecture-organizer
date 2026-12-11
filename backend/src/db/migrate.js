@@ -212,6 +212,30 @@ CREATE INDEX IF NOT EXISTS "idx_concept_graphs_user_course" ON "concept_graphs"(
 
 -- 學習筆記引用來源 JSONB 欄位（支援點擊 [來源 N] 跳轉原文）
 ALTER TABLE "notes" ADD COLUMN IF NOT EXISTS "sources_json" jsonb NOT NULL DEFAULT '[]'::jsonb;
+
+-- GoodNotes 風格多頁向量手寫筆記本資料表
+CREATE TABLE IF NOT EXISTS "notebooks" (
+  "id" uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  "user_id" uuid NOT NULL REFERENCES "users"("id") ON DELETE CASCADE,
+  "course_id" uuid REFERENCES "courses"("id") ON DELETE SET NULL,
+  "title" varchar(255) NOT NULL,
+  "cover_color" varchar(30) NOT NULL DEFAULT '#2563eb',
+  "paper_template" varchar(30) NOT NULL DEFAULT 'lined',
+  "created_at" timestamptz NOT NULL DEFAULT now(),
+  "updated_at" timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS "idx_notebooks_user_id" ON "notebooks"("user_id");
+
+CREATE TABLE IF NOT EXISTS "notebook_pages" (
+  "id" uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  "notebook_id" uuid NOT NULL REFERENCES "notebooks"("id") ON DELETE CASCADE,
+  "page_order" integer NOT NULL DEFAULT 1,
+  "paper_template" varchar(30) NOT NULL DEFAULT 'lined',
+  "strokes_json" jsonb NOT NULL DEFAULT '[]'::jsonb,
+  "text_blocks_json" jsonb NOT NULL DEFAULT '[]'::jsonb,
+  "updated_at" timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS "idx_notebook_pages_notebook_id" ON "notebook_pages"("notebook_id", "page_order");
 `;
 
 export async function runMigration() {

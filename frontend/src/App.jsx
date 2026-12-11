@@ -11,6 +11,7 @@ import SearchPanel from './components/SearchPanel';
 import AiChatPanel from './components/AiChatPanel';
 import StudyToolsPanel from './components/StudyToolsPanel';
 import ConceptGraphView from './components/ConceptGraphView';
+import NotebookWorkspace from './components/NotebookWorkspace';
 import AiSettingsModal, { readStoredAiSettings } from './components/AiSettingsModal';
 
 function MainDashboard() {
@@ -85,7 +86,7 @@ function MainDashboard() {
   }
 
   return (
-    <Layout fullWidth={activeView === 'workspace' || activeView === 'graph' || activeView === 'study'} headerProps={headerProps}>
+    <Layout fullWidth={activeView === 'workspace' || activeView === 'graph' || activeView === 'study' || activeView === 'notebooks'} headerProps={headerProps}>
       {/* 手機版模式切換條 */}
       <div
         className="mobile-view-bar"
@@ -108,6 +109,9 @@ function MainDashboard() {
         </button>
         <button type="button" className={activeView === 'graph' ? 'primary' : 'secondary'} onClick={() => setActiveView('graph')} style={{ flex: 1, fontSize: '0.78rem', padding: '0.35rem' }}>
           🕸️ 圖譜
+        </button>
+        <button type="button" className={activeView === 'notebooks' ? 'primary' : 'secondary'} onClick={() => setActiveView('notebooks')} style={{ flex: 1, fontSize: '0.78rem', padding: '0.35rem' }}>
+          ✍️ 筆記本
         </button>
       </div>
 
@@ -162,6 +166,10 @@ function MainDashboard() {
 
       {activeView === 'graph' && (
         <ConceptGraphView courses={courses} />
+      )}
+
+      {activeView === 'notebooks' && (
+        <NotebookWorkspace courses={courses} />
       )}
 
       <AiSettingsModal

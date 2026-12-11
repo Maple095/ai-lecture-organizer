@@ -3,6 +3,7 @@ import MarkdownRenderer from './MarkdownRenderer';
 import InteractiveQuizCard from './InteractiveQuizCard';
 import InteractiveFlashcard from './InteractiveFlashcard';
 import RightPreviewDrawer from './RightPreviewDrawer';
+import { ImportToNotebookModal } from './NotebookWorkspace';
 import { readStoredAiSettings } from './AiSettingsModal';
 import { apiFetch } from '../utils/api';
 
@@ -20,6 +21,7 @@ export default function StudyToolsPanel({ courses = [] }) {
   const [activeNote, setActiveNote] = useState(null);
   const [savedNotes, setSavedNotes] = useState([]);
   const [previewState, setPreviewState] = useState(null);
+  const [importNoteContent, setImportNoteContent] = useState('');
 
   // 5 題隨堂測驗與記憶卡狀態
   const [quizQuestions, setQuizQuestions] = useState([]);
@@ -395,8 +397,18 @@ export default function StudyToolsPanel({ courses = [] }) {
               borderRadius: 'var(--radius)',
               border: '1px solid var(--border-color)',
             }}>
-              <div style={{ fontSize: '1rem', fontWeight: 700, marginBottom: '0.75rem', color: 'var(--text-main)' }}>
-                {activeNote.title}
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', marginBottom: '0.75rem', flexWrap: 'wrap' }}>
+                <div style={{ fontSize: '1rem', fontWeight: 700, color: 'var(--text-main)' }}>
+                  {activeNote.title}
+                </div>
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() => setImportNoteContent(activeNote.content)}
+                  style={{ fontSize: '0.76rem', padding: '0.28rem 0.65rem', color: 'var(--primary)', borderColor: 'var(--primary-border)' }}
+                >
+                  📥 匯入筆記本
+                </button>
               </div>
               <MarkdownRenderer
                 content={activeNote.content}
@@ -418,6 +430,13 @@ export default function StudyToolsPanel({ courses = [] }) {
           />
         </div>
       )}
+
+      <ImportToNotebookModal
+        isOpen={Boolean(importNoteContent)}
+        onClose={() => setImportNoteContent('')}
+        contentToImport={importNoteContent}
+        courses={courses}
+      />
     </div>
   );
 }

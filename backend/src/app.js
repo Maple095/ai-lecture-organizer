@@ -16,6 +16,7 @@ import documentsRouter from './routes/documents.js';
 import searchRouter from './routes/search.js';
 import chatRouter from './routes/chat.js';
 import analyticsRouter from './routes/analytics.js';
+import notebooksRouter from './routes/notebooks.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -97,6 +98,7 @@ export function createApp(options = {}) {
   app.use('/api/search', searchRouter);
   app.use('/api/chat', chatRouter);
   app.use('/api/analytics', analyticsRouter);
+  app.use('/api/notebooks', notebooksRouter);
 
   // ★ 關鍵修正 2：API 路由未匹配攔截（確保 /api/* 的 404 不會誤導向前端 HTML）
   app.all('/api/*', notFoundHandler);

@@ -3,6 +3,7 @@ import MarkdownRenderer from './MarkdownRenderer';
 import InteractiveQuizCard from './InteractiveQuizCard';
 import InteractiveFlashcard from './InteractiveFlashcard';
 import RightPreviewDrawer, { formatSourceSnippet } from './RightPreviewDrawer';
+import { ImportToNotebookModal } from './NotebookWorkspace';
 import { readStoredAiSettings } from './AiSettingsModal';
 import { apiFetch, isVideoDocument } from '../utils/api';
 
@@ -68,6 +69,7 @@ export default function AiChatPanel({
   const [previewState, setPreviewState] = useState(null);
   const [copiedIdx, setCopiedIdx] = useState(null);
   const [savedNoteIdx, setSavedNoteIdx] = useState(null);
+  const [importContent, setImportContent] = useState('');
 
   const abortControllerRef = useRef(null);
   const chatBottomRef = useRef(null);
@@ -935,6 +937,20 @@ export default function AiChatPanel({
                           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.35rem', marginBottom: '0.25rem' }}>
                             <button
                               type="button"
+                              onClick={() => setImportContent(msg.content)}
+                              style={{
+                                fontSize: '0.7rem',
+                                padding: '0.18rem 0.5rem',
+                                borderRadius: '6px',
+                                backgroundColor: 'var(--surface-muted)',
+                                border: '1px solid var(--border-color)',
+                                color: 'var(--primary)',
+                              }}
+                            >
+                              📥 匯入筆記本
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => handleSaveToNote(msg, idx)}
                               style={{
                                 fontSize: '0.7rem',
@@ -1240,6 +1256,13 @@ export default function AiChatPanel({
       <RightPreviewDrawer
         previewState={previewState}
         onClose={() => setPreviewState(null)}
+      />
+
+      <ImportToNotebookModal
+        isOpen={Boolean(importContent)}
+        onClose={() => setImportContent('')}
+        contentToImport={importContent}
+        courses={courses}
       />
     </div>
   );
