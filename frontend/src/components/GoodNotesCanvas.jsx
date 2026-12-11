@@ -1,5 +1,24 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import * as pdfjsLib from 'pdfjs-dist';
+import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import MarkdownRenderer from './MarkdownRenderer';
+import PageThumbnailPreview from './PageThumbnailPreview';
+import { getDocumentActionUrl } from '../utils/api';
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+const bgPdfCache = new Map();
+
+function getCachedBgPdf(url) {
+  if (!bgPdfCache.has(url)) {
+    const task = pdfjsLib.getDocument({ url, withCredentials: true });
+    const promise = task.promise.catch((err) => {
+      bgPdfCache.delete(url);
+      throw err;
+    });
+    bgPdfCache.set(url, promise);
+  }
+  return bgPdfCache.get(url);
+}
 
 export const PAGE_WIDTH = 794;
 export const PAGE_HEIGHT = 1123;
@@ -134,6 +153,11 @@ export default function GoodNotesCanvas({
   textBlocks = [],
   paperTemplate = 'lined',
   paperDarkMode = false,
+  backgroundDocId = null,
+  backgroundPageNumber = null,
+  backgroundImageUrl = null,
+  backgroundDocExtension = '',
+  backgroundDocMimeType = '',
   activeTool = 'pen', // 'select' | 'pen' | 'highlighter' | 'eraser' | 'textbox'
   strokeColor = '#1e293b',
   strokeWidth = 2.5,
@@ -143,10 +167,71 @@ export default function GoodNotesCanvas({
   onRequestSelectTool,
 }) {
   const canvasRef = useRef(null);
+  const bgCanvasRef = useRef(null);
   const currentStrokeRef = useRef(null);
   const isDrawingRef = useRef(false);
   const [editingBlockId, setEditingBlockId] = useState(null);
   const blockDragRef = useRef(null);
+
+  const bgExt = (backgroundDocExtension || '').toLowerCase();
+  const bgMime = (backgroundDocMimeType || '').toLowerCase();
+  const isBgPdf = Boolean(backgroundDocId) && (
+    bgExt === '.pdf' || bgMime === 'application/pdf' || (!bgExt && !backgroundImageUrl)
+  );
+  const isBgImage = Boolean(backgroundImageUrl) || (
+    Boolean(backgroundDocId) && (['.png', '.jpg', '.jpeg', '.webp'].includes(bgExt) || bgMime.startsWith('image/'))
+  );
+
+  // 渲染背景講義 PDF 頁面至底層 Canvas
+  useEffect(() => {
+    if (!isBgPdf || !backgroundDocId || !bgCanvasRef.current) return;
+    let cancelled = false;
+    let renderTask = null;
+
+    async function renderBgPdf() {
+      try {
+        const url = getDocumentActionUrl(backgroundDocId, 'preview');
+        const pdfDoc = await getCachedBgPdf(url);
+        if (cancelled || !bgCanvasRef.current) return;
+
+        const safePage = Math.min(Math.max(1, Number(backgroundPageNumber) || 1), pdfDoc.numPages);
+        const page = await pdfDoc.getPage(safePage);
+        if (cancelled || !bgCanvasRef.current) return;
+
+        const unscaled = page.getViewport({ scale: 1 });
+        const scale = Math.min(PAGE_WIDTH / unscaled.width, PAGE_HEIGHT / unscaled.height);
+        const viewport = page.getViewport({ scale });
+
+        const canvas = bgCanvasRef.current;
+        const ctx = canvas.getContext('2d');
+        ctx.clearRect(0, 0, PAGE_WIDTH, PAGE_HEIGHT);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, PAGE_WIDTH, PAGE_HEIGHT);
+
+        const offsetX = Math.max(0, (PAGE_WIDTH - viewport.width) / 2);
+        const offsetY = Math.max(0, (PAGE_HEIGHT - viewport.height) / 2);
+        ctx.save();
+        ctx.translate(offsetX, offsetY);
+        renderTask = page.render({ canvasContext: ctx, viewport });
+        await renderTask.promise;
+        ctx.restore();
+      } catch {
+        // ignore background render error
+      }
+    }
+
+    renderBgPdf();
+    return () => {
+      cancelled = true;
+      if (renderTask && typeof renderTask.cancel === 'function') {
+        try {
+          renderTask.cancel();
+        } catch {
+          // ignore
+        }
+      }
+    };
+  }, [isBgPdf, backgroundDocId, backgroundPageNumber]);
 
   const redrawCanvas = useCallback((strokeList) => {
     const canvas = canvasRef.current;
@@ -309,7 +394,30 @@ export default function GoodNotesCanvas({
           cursor: activeTool === 'textbox' ? 'text' : 'default',
         }}
       >
-        {/* 底層 0：紙張底紋模板 */}
+        {/* 底層 0：講義／PDF 背景頁與紙張底紋模板 */}
+        {isBgPdf && (
+          <canvas
+            ref={bgCanvasRef}
+            width={PAGE_WIDTH}
+            height={PAGE_HEIGHT}
+            style={{ position: 'absolute', inset: 0, zIndex: 0, pointerEvents: 'none' }}
+          />
+        )}
+        {!isBgPdf && isBgImage && backgroundDocId && (
+          <img
+            src={getDocumentActionUrl(backgroundDocId, 'preview')}
+            alt="講義背景頁"
+            style={{
+              position: 'absolute',
+              inset: 0,
+              width: '100%',
+              height: '100%',
+              objectFit: 'contain',
+              zIndex: 0,
+              pointerEvents: 'none',
+            }}
+          />
+        )}
         {renderPaperBackground(paperTemplate, paperDarkMode)}
 
         {/* 下層 1：可自由拖曳與編輯的 Markdown / LaTeX 文字方塊層 */}
@@ -414,6 +522,21 @@ export default function GoodNotesCanvas({
                       resize: 'vertical',
                     }}
                   />
+                ) : block.type === 'doc_card' ? (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
+                    <div style={{ fontSize: '0.74rem', fontWeight: 700, color: 'var(--primary)' }}>
+                      📄 {block.filename || '講義卡片'}{block.pageNumber ? ` · 第 ${block.pageNumber} 頁` : ''}
+                    </div>
+                    {block.documentId && (
+                      <PageThumbnailPreview
+                        documentId={block.documentId}
+                        fileExtension={block.fileExtension}
+                        mimeType={block.mimeType}
+                        pageNumber={block.pageNumber || 1}
+                        previewText={block.content}
+                      />
+                    )}
+                  </div>
                 ) : (
                   <div style={{ fontSize: '0.84rem', lineHeight: 1.6 }} onDoubleClick={() => setEditingBlockId(block.id)}>
                     <MarkdownRenderer content={block.content} />

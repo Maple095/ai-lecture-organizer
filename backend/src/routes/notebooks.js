@@ -9,6 +9,7 @@ import {
   createNotebookPage,
   updateNotebookPage,
   deleteNotebookPage,
+  importDocumentToNotebook,
 } from '../services/notebookService.js';
 import { successResponse, errorResponse } from '../utils/response.js';
 
@@ -53,13 +54,23 @@ router.post('/', async (req, res, next) => {
 // 頁面更新與刪除路由置於 /:id 之前，避免路由衝突
 router.put('/pages/:pageId', async (req, res, next) => {
   try {
-    const { paperTemplate, strokesJson, textBlocksJson } = req.body || {};
+    const {
+      paperTemplate,
+      strokesJson,
+      textBlocksJson,
+      backgroundDocId,
+      backgroundPageNumber,
+      backgroundImageUrl,
+    } = req.body || {};
     const updated = await updateNotebookPage({
       pageId: req.params.pageId,
       userId: req.user.id,
       paperTemplate,
       strokesJson,
       textBlocksJson,
+      backgroundDocId,
+      backgroundPageNumber,
+      backgroundImageUrl,
     });
     return successResponse(res, updated, 200);
   } catch (err) {
@@ -129,6 +140,23 @@ router.post('/:id/pages', async (req, res, next) => {
       paperTemplate,
     });
     return successResponse(res, page, 201, '已新增頁面');
+  } catch (err) {
+    return handleNotebookError(res, err, next);
+  }
+});
+
+router.post('/:id/import-document', async (req, res, next) => {
+  try {
+    const { documentId, pageNumbers, insertMode, targetPageId } = req.body || {};
+    const result = await importDocumentToNotebook({
+      notebookId: req.params.id,
+      userId: req.user.id,
+      documentId,
+      pageNumbers,
+      insertMode: insertMode || 'pages',
+      targetPageId: targetPageId || null,
+    });
+    return successResponse(res, result, 201, '講義已匯入筆記本');
   } catch (err) {
     return handleNotebookError(res, err, next);
   }

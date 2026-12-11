@@ -67,7 +67,8 @@ export async function createNotebook({
   const insertPageSql = `
     INSERT INTO notebook_pages (id, notebook_id, page_order, paper_template, strokes_json, text_blocks_json)
     VALUES ($1, $2, 1, $3, '[]'::jsonb, '[]'::jsonb)
-    RETURNING id, notebook_id, page_order, paper_template, strokes_json, text_blocks_json, updated_at;
+    RETURNING id, notebook_id, page_order, paper_template, strokes_json, text_blocks_json,
+              background_doc_id, background_page_number, background_image_url, updated_at;
   `;
   const pageRes = await query(insertPageSql, [pageId, notebook.id, cleanTemplate]);
 
@@ -141,10 +142,15 @@ export async function listNotebookPages({ notebookId, userId }) {
   }
 
   const pagesRes = await query(
-    `SELECT id, notebook_id, page_order, paper_template, strokes_json, text_blocks_json, updated_at
-     FROM notebook_pages
-     WHERE notebook_id = $1
-     ORDER BY page_order ASC, updated_at ASC;`,
+    `SELECT p.id, p.notebook_id, p.page_order, p.paper_template, p.strokes_json, p.text_blocks_json,
+            p.background_doc_id, p.background_page_number, p.background_image_url, p.updated_at,
+            d.original_filename AS background_doc_filename,
+            d.file_extension AS background_doc_extension,
+            d.mime_type AS background_doc_mime_type
+     FROM notebook_pages p
+     LEFT JOIN documents d ON d.id = p.background_doc_id
+     WHERE p.notebook_id = $1
+     ORDER BY p.page_order ASC, p.updated_at ASC;`,
     [notebookId]
   );
 
@@ -177,7 +183,8 @@ export async function createNotebookPage({ notebookId, userId, paperTemplate = n
   const pageRes = await query(
     `INSERT INTO notebook_pages (id, notebook_id, page_order, paper_template, strokes_json, text_blocks_json)
      VALUES ($1, $2, $3, $4, '[]'::jsonb, '[]'::jsonb)
-     RETURNING id, notebook_id, page_order, paper_template, strokes_json, text_blocks_json, updated_at;`,
+     RETURNING id, notebook_id, page_order, paper_template, strokes_json, text_blocks_json,
+               background_doc_id, background_page_number, background_image_url, updated_at;`,
     [pageId, notebookId, nextOrder, tpl]
   );
 
@@ -185,9 +192,19 @@ export async function createNotebookPage({ notebookId, userId, paperTemplate = n
   return pageRes.rows[0];
 }
 
-export async function updateNotebookPage({ pageId, userId, paperTemplate, strokesJson, textBlocksJson }) {
+export async function updateNotebookPage({
+  pageId,
+  userId,
+  paperTemplate,
+  strokesJson,
+  textBlocksJson,
+  backgroundDocId,
+  backgroundPageNumber,
+  backgroundImageUrl,
+}) {
   const checkRes = await query(
-    `SELECT p.id, p.notebook_id, p.paper_template, p.strokes_json, p.text_blocks_json
+    `SELECT p.id, p.notebook_id, p.paper_template, p.strokes_json, p.text_blocks_json,
+            p.background_doc_id, p.background_page_number, p.background_image_url
      FROM notebook_pages p
      JOIN notebooks n ON n.id = p.notebook_id
      WHERE p.id = $1 AND n.user_id = $2;`,
@@ -204,16 +221,25 @@ export async function updateNotebookPage({ pageId, userId, paperTemplate, stroke
   const nextTemplate = paperTemplate !== undefined ? normalizePaperTemplate(paperTemplate) : existing.paper_template;
   const nextStrokes = Array.isArray(strokesJson) ? strokesJson : (existing.strokes_json || []);
   const nextTextBlocks = Array.isArray(textBlocksJson) ? textBlocksJson : (existing.text_blocks_json || []);
+  const nextBgDocId = backgroundDocId !== undefined ? (backgroundDocId || null) : existing.background_doc_id;
+  const nextBgPageNum = backgroundPageNumber !== undefined
+    ? (backgroundPageNumber ? Number(backgroundPageNumber) : null)
+    : existing.background_page_number;
+  const nextBgImageUrl = backgroundImageUrl !== undefined ? (backgroundImageUrl || null) : existing.background_image_url;
 
   const res = await query(
     `UPDATE notebook_pages
      SET paper_template = $1,
          strokes_json = $2::jsonb,
          text_blocks_json = $3::jsonb,
+         background_doc_id = $4,
+         background_page_number = $5,
+         background_image_url = $6,
          updated_at = NOW()
-     WHERE id = $4
-     RETURNING id, notebook_id, page_order, paper_template, strokes_json, text_blocks_json, updated_at;`,
-    [nextTemplate, JSON.stringify(nextStrokes), JSON.stringify(nextTextBlocks), pageId]
+     WHERE id = $7
+     RETURNING id, notebook_id, page_order, paper_template, strokes_json, text_blocks_json,
+               background_doc_id, background_page_number, background_image_url, updated_at;`,
+    [nextTemplate, JSON.stringify(nextStrokes), JSON.stringify(nextTextBlocks), nextBgDocId, nextBgPageNum, nextBgImageUrl, pageId]
   );
 
   await query('UPDATE notebooks SET updated_at = NOW() WHERE id = $1;', [existing.notebook_id]);
@@ -250,4 +276,164 @@ export async function deleteNotebookPage({ pageId, userId }) {
   await query('DELETE FROM notebook_pages WHERE id = $1;', [pageId]);
   await query('UPDATE notebooks SET updated_at = NOW() WHERE id = $1;', [notebookId]);
   return { deletedPageId: pageId, notebookId };
+}
+
+/**
+ * 將已上傳講義／PDF 匯入至筆記本（支援逐頁建立底圖分頁或插入當前畫布卡片）
+ */
+export async function importDocumentToNotebook({
+  notebookId,
+  userId,
+  documentId,
+  pageNumbers = [],
+  insertMode = 'pages',
+  targetPageId = null,
+}) {
+  if (!documentId) {
+    const err = new Error('請指定要匯入的講義 ID');
+    err.code = 'DOCUMENT_ID_REQUIRED';
+    err.status = 400;
+    throw err;
+  }
+
+  const nbRes = await query(
+    'SELECT id, paper_template FROM notebooks WHERE id = $1 AND user_id = $2;',
+    [notebookId, userId]
+  );
+  if (nbRes.rowCount === 0) {
+    const err = new Error('查無此筆記本或您無權限操作');
+    err.code = 'NOTEBOOK_NOT_FOUND';
+    err.status = 404;
+    throw err;
+  }
+
+  const docRes = await query(
+    `SELECT id, original_filename, file_extension, mime_type, page_count
+     FROM documents
+     WHERE id = $1 AND user_id = $2;`,
+    [documentId, userId]
+  );
+  if (docRes.rowCount === 0) {
+    const err = new Error('查無此講義或您無權限存取');
+    err.code = 'DOCUMENT_NOT_FOUND';
+    err.status = 404;
+    throw err;
+  }
+
+  const doc = docRes.rows[0];
+  const ext = (doc.file_extension || '').toLowerCase();
+  const mime = (doc.mime_type || '').toLowerCase();
+  const isImage = ['.png', '.jpg', '.jpeg', '.webp'].includes(ext) || mime.startsWith('image/');
+  const imageUrl = isImage ? `/api/documents/${doc.id}/preview` : null;
+
+  let normalizedPages = Array.isArray(pageNumbers)
+    ? Array.from(new Set(pageNumbers.map((n) => parseInt(n, 10)).filter((n) => Number.isFinite(n) && n >= 1)))
+    : [];
+
+  if (normalizedPages.length === 0) {
+    const total = Math.max(1, Number(doc.page_count) || 1);
+    normalizedPages = Array.from({ length: total }, (_, idx) => idx + 1);
+  }
+
+  if (insertMode === 'canvas_card') {
+    let pageRow = null;
+    if (targetPageId) {
+      const pRes = await query(
+        `SELECT id, notebook_id, page_order, paper_template, strokes_json, text_blocks_json,
+                background_doc_id, background_page_number, background_image_url
+         FROM notebook_pages
+         WHERE id = $1 AND notebook_id = $2;`,
+        [targetPageId, notebookId]
+      );
+      pageRow = pRes.rows[0] || null;
+    }
+    if (!pageRow) {
+      const latestRes = await query(
+        `SELECT id, notebook_id, page_order, paper_template, strokes_json, text_blocks_json,
+                background_doc_id, background_page_number, background_image_url
+         FROM notebook_pages
+         WHERE notebook_id = $1
+         ORDER BY page_order DESC
+         LIMIT 1;`,
+        [notebookId]
+      );
+      pageRow = latestRes.rows[0] || null;
+    }
+    if (!pageRow) {
+      pageRow = await createNotebookPage({ notebookId, userId, paperTemplate: nbRes.rows[0].paper_template });
+    }
+
+    const focusPage = normalizedPages[0] || 1;
+    const chunkRes = await query(
+      `SELECT content
+       FROM document_chunks
+       WHERE document_id = $1 AND user_id = $2
+         AND (page_number = $3 OR page_number IS NULL)
+       ORDER BY chunk_index ASC
+       LIMIT 2;`,
+      [doc.id, userId, focusPage]
+    );
+    const snippet = chunkRes.rows.map((r) => r.content).join('\n\n').slice(0, 400);
+
+    const existingBlocks = Array.isArray(pageRow.text_blocks_json) ? pageRow.text_blocks_json : [];
+    const newCard = {
+      id: `doc_card_${Date.now()}`,
+      type: 'doc_card',
+      documentId: doc.id,
+      filename: doc.original_filename,
+      fileExtension: doc.file_extension,
+      mimeType: doc.mime_type,
+      pageNumber: focusPage,
+      x: 56 + (existingBlocks.length % 3) * 30,
+      y: 64 + (existingBlocks.length % 3) * 40,
+      width: 360,
+      content: snippet || `📄 ${doc.original_filename}（第 ${focusPage} 頁）`,
+    };
+
+    const updatedPage = await updateNotebookPage({
+      pageId: pageRow.id,
+      userId,
+      textBlocksJson: [...existingBlocks, newCard],
+    });
+
+    return {
+      insertMode: 'canvas_card',
+      page: updatedPage,
+    };
+  }
+
+  // insertMode === 'pages': 逐頁建立綁定背景講義的新分頁
+  const maxRes = await query(
+    'SELECT COALESCE(MAX(page_order), 0)::int AS max_order FROM notebook_pages WHERE notebook_id = $1;',
+    [notebookId]
+  );
+  let nextOrder = (maxRes.rows[0]?.max_order || 0) + 1;
+  const createdPages = [];
+
+  for (const pNum of normalizedPages) {
+    const newPageId = uuidv4();
+    const insertRes = await query(
+      `INSERT INTO notebook_pages (
+         id, notebook_id, page_order, paper_template, strokes_json, text_blocks_json,
+         background_doc_id, background_page_number, background_image_url
+       )
+       VALUES ($1, $2, $3, 'blank', '[]'::jsonb, '[]'::jsonb, $4, $5, $6)
+       RETURNING id, notebook_id, page_order, paper_template, strokes_json, text_blocks_json,
+                 background_doc_id, background_page_number, background_image_url, updated_at;`,
+      [newPageId, notebookId, nextOrder++, doc.id, pNum, imageUrl]
+    );
+    createdPages.push({
+      ...insertRes.rows[0],
+      background_doc_filename: doc.original_filename,
+      background_doc_extension: doc.file_extension,
+      background_doc_mime_type: doc.mime_type,
+    });
+  }
+
+  await query('UPDATE notebooks SET updated_at = NOW() WHERE id = $1;', [notebookId]);
+
+  return {
+    insertMode: 'pages',
+    createdPages,
+  };
 }

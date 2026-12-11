@@ -236,6 +236,11 @@ CREATE TABLE IF NOT EXISTS "notebook_pages" (
   "updated_at" timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS "idx_notebook_pages_notebook_id" ON "notebook_pages"("notebook_id", "page_order");
+
+-- 筆記頁面綁定講義／PDF 背景頁欄位
+ALTER TABLE "notebook_pages" ADD COLUMN IF NOT EXISTS "background_doc_id" uuid REFERENCES "documents"("id") ON DELETE SET NULL;
+ALTER TABLE "notebook_pages" ADD COLUMN IF NOT EXISTS "background_page_number" integer;
+ALTER TABLE "notebook_pages" ADD COLUMN IF NOT EXISTS "background_image_url" text;
 `;
 
 export async function runMigration() {

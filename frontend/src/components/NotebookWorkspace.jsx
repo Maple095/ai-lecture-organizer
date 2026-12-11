@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { apiFetch } from '../utils/api';
 import GoodNotesCanvas from './GoodNotesCanvas';
+import ImportLectureModal from './ImportLectureModal';
 
 const COVER_COLORS = ['#2563eb', '#7c3aed', '#059669', '#d97706', '#e11d48', '#334155'];
 
@@ -229,12 +230,19 @@ export function ImportToNotebookModal({ isOpen, onClose, contentToImport = '', c
   );
 }
 
-export default function NotebookWorkspace({ courses = [] }) {
+export default function NotebookWorkspace({ courses = [], initialNotebookId = null }) {
   const [notebooks, setNotebooks] = useState([]);
   const [filterCourseId, setFilterCourseId] = useState('all');
-  const [selectedNotebookId, setSelectedNotebookId] = useState(null);
+  const [selectedNotebookId, setSelectedNotebookId] = useState(initialNotebookId || null);
   const [pages, setPages] = useState([]);
   const [activePageId, setActivePageId] = useState(null);
+  const [importLectureOpen, setImportLectureOpen] = useState(false);
+
+  useEffect(() => {
+    if (initialNotebookId) {
+      setSelectedNotebookId(initialNotebookId);
+    }
+  }, [initialNotebookId]);
 
   // 新增筆記本表單狀態
   const [showNewForm, setShowNewForm] = useState(false);
@@ -321,6 +329,9 @@ export default function NotebookWorkspace({ courses = [] }) {
             paperTemplate: pageToSave.paper_template,
             strokesJson: pageToSave.strokes_json || [],
             textBlocksJson: pageToSave.text_blocks_json || [],
+            backgroundDocId: pageToSave.background_doc_id || null,
+            backgroundPageNumber: pageToSave.background_page_number || null,
+            backgroundImageUrl: pageToSave.background_image_url || null,
           }),
         });
         setSaveStatus(res.ok ? 'saved' : 'error');
@@ -686,7 +697,9 @@ export default function NotebookWorkspace({ courses = [] }) {
                         第 {idx + 1} 頁
                       </div>
                       <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>
-                        {PAPER_TEMPLATES.find((t) => t.value === p.paper_template)?.label || p.paper_template}
+                        {p.background_doc_id
+                          ? `📄 底圖 p.${p.background_page_number || 1}`
+                          : (PAPER_TEMPLATES.find((t) => t.value === p.paper_template)?.label || p.paper_template)}
                         {' · '}
                         {(p.strokes_json?.length || 0)} 筆跡 / {(p.text_blocks_json?.length || 0)} 文字框
                       </div>
@@ -738,6 +751,18 @@ export default function NotebookWorkspace({ courses = [] }) {
             </button>
             <button type="button" style={toolBtnStyle(activeTool === 'textbox')} onClick={() => setActiveTool('textbox')}>
               🔤 新增文字方塊
+            </button>
+            <button
+              type="button"
+              disabled={!selectedNotebookId}
+              onClick={() => setImportLectureOpen(true)}
+              style={{
+                ...toolBtnStyle(false),
+                color: 'var(--primary)',
+                borderColor: 'var(--primary-border)',
+              }}
+            >
+              📄 匯入講義
             </button>
           </div>
 
@@ -884,6 +909,11 @@ export default function NotebookWorkspace({ courses = [] }) {
               textBlocks={activePage.text_blocks_json || []}
               paperTemplate={activePage.paper_template || 'lined'}
               paperDarkMode={paperDarkMode}
+              backgroundDocId={activePage.background_doc_id}
+              backgroundPageNumber={activePage.background_page_number}
+              backgroundImageUrl={activePage.background_image_url}
+              backgroundDocExtension={activePage.background_doc_extension}
+              backgroundDocMimeType={activePage.background_doc_mime_type}
               activeTool={activeTool}
               strokeColor={strokeColor}
               strokeWidth={strokeWidth}
@@ -895,6 +925,21 @@ export default function NotebookWorkspace({ courses = [] }) {
           )}
         </div>
       </div>
+
+      <ImportLectureModal
+        isOpen={importLectureOpen}
+        onClose={() => setImportLectureOpen(false)}
+        notebookId={selectedNotebookId}
+        activePageId={activePageId}
+        courses={courses}
+        onImportSuccess={async (result) => {
+          await loadPages(selectedNotebookId);
+          if (result?.insertMode === 'pages' && Array.isArray(result.createdPages) && result.createdPages[0]?.id) {
+            setActivePageId(result.createdPages[0].id);
+          }
+          await loadNotebooks();
+        }}
+      />
     </div>
   );
 }

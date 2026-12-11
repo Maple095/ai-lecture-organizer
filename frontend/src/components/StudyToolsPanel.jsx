@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import MarkdownRenderer from './MarkdownRenderer';
 import InteractiveQuizCard from './InteractiveQuizCard';
 import InteractiveFlashcard from './InteractiveFlashcard';
@@ -6,8 +6,9 @@ import RightPreviewDrawer from './RightPreviewDrawer';
 import { ImportToNotebookModal } from './NotebookWorkspace';
 import { readStoredAiSettings } from './AiSettingsModal';
 import { apiFetch } from '../utils/api';
+import { exportElementToPdfBlob } from '../utils/notePdfGenerator';
 
-export default function StudyToolsPanel({ courses = [] }) {
+export default function StudyToolsPanel({ courses = [], onOpenNotebook }) {
   const [scopeType, setScopeType] = useState('all'); // 'all' | 'course' | 'document'
   const [selectedCourseId, setSelectedCourseId] = useState('');
   const [selectedDocumentId, setSelectedDocumentId] = useState('');
@@ -22,6 +23,9 @@ export default function StudyToolsPanel({ courses = [] }) {
   const [savedNotes, setSavedNotes] = useState([]);
   const [previewState, setPreviewState] = useState(null);
   const [importNoteContent, setImportNoteContent] = useState('');
+  const [pdfDraftNote, setPdfDraftNote] = useState(null);
+  const [noteSyncBanner, setNoteSyncBanner] = useState(null); // { notebookId, pdfUrl, pdfFilename, pageCount }
+  const pdfPrintRef = useRef(null);
 
   // 5 題隨堂測驗與記憶卡狀態
   const [quizQuestions, setQuizQuestions] = useState([]);
@@ -67,6 +71,7 @@ export default function StudyToolsPanel({ courses = [] }) {
   async function handleGenerateNotes() {
     if (loadingMode) return;
     setError('');
+    setNoteSyncBanner(null);
     try {
       setLoadingMode('notes');
       const res = await apiFetch('/api/chat/study-notes', {
@@ -87,9 +92,72 @@ export default function StudyToolsPanel({ courses = [] }) {
       };
       setActiveNote(noteWithSources);
       setSavedNotes((prev) => [noteWithSources, ...prev]);
+
+      // 渲染至隱藏 A4 容器並轉為多頁 PDF，同步上傳文件庫與匯入手寫筆記本
+      setPdfDraftNote(noteWithSources);
+      await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 320)));
+
+      if (pdfPrintRef.current) {
+        const courseLabel = (scopeType === 'course' && selectedCourseId)
+          ? (courses.find((c) => c.id === selectedCourseId)?.name || '課程')
+          : '全部講義';
+        const dateStr = new Date().toISOString().slice(0, 10);
+        const safeCourse = courseLabel.replace(/[\\/:*?"<>|]/g, '_');
+        const pdfFilename = `AI學習筆記_${safeCourse}_${dateStr}.pdf`;
+
+        const { blob, pageCount } = await exportElementToPdfBlob(pdfPrintRef.current, pdfFilename);
+        const pdfFile = new File([blob], pdfFilename, { type: 'application/pdf' });
+        const formData = new FormData();
+        formData.append('file', pdfFile);
+        if (scopeType === 'course' && selectedCourseId) {
+          formData.append('courseId', selectedCourseId);
+        }
+        formData.append('docCategory', 'lecture');
+
+        const uploadRes = await apiFetch('/api/documents/upload', {
+          method: 'POST',
+          body: formData,
+        });
+        const uploadJson = await uploadRes.json();
+
+        if (uploadRes.ok && uploadJson.success && uploadJson.data?.id) {
+          const uploadedDocId = uploadJson.data.id;
+          const nbRes = await apiFetch('/api/notebooks', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              title: noteWithSources.title || pdfFilename.replace(/\.pdf$/i, ''),
+              courseId: scopeType === 'course' && selectedCourseId ? selectedCourseId : null,
+              paperTemplate: 'blank',
+            }),
+          });
+          const nbJson = await nbRes.json();
+
+          if (nbRes.ok && nbJson.success && nbJson.data?.id) {
+            const pageNumbers = Array.from({ length: Math.max(1, pageCount) }, (_, idx) => idx + 1);
+            await apiFetch(`/api/notebooks/${nbJson.data.id}/import-document`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                documentId: uploadedDocId,
+                pageNumbers,
+                insertMode: 'pages',
+              }),
+            });
+
+            setNoteSyncBanner({
+              notebookId: nbJson.data.id,
+              pdfUrl: URL.createObjectURL(blob),
+              pdfFilename,
+              pageCount,
+            });
+          }
+        }
+      }
     } catch (err) {
       setError(err.message);
     } finally {
+      setPdfDraftNote(null);
       setLoadingMode('');
     }
   }
@@ -319,7 +387,7 @@ export default function StudyToolsPanel({ courses = [] }) {
             onClick={handleGenerateNotes}
             style={{ fontSize: '0.875rem', padding: '0.5rem 1rem' }}
           >
-            {loadingMode === 'notes' ? '⏳ 正在整理筆記...' : '📝 一鍵生成學習筆記'}
+            {loadingMode === 'notes' ? '⏳ 正在生成筆記與 PDF...' : '📝 一鍵生成學習筆記 (含 PDF)'}
           </button>
           <button
             type="button"
@@ -340,6 +408,55 @@ export default function StudyToolsPanel({ courses = [] }) {
             {loadingMode === 'flashcards' ? '⏳ 製作記憶卡中...' : '🃏 生成翻面記憶卡'}
           </button>
         </div>
+
+        {noteSyncBanner && (
+          <div style={{
+            marginTop: '0.85rem',
+            padding: '0.75rem 0.9rem',
+            borderRadius: '8px',
+            backgroundColor: 'var(--success-bg)',
+            border: '1px solid var(--success)',
+            color: 'var(--text-main)',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: '0.75rem',
+            flexWrap: 'wrap',
+          }}>
+            <div style={{ fontSize: '0.82rem', fontWeight: 600, color: 'var(--success)' }}>
+              ✓ 已生成 {noteSyncBanner.pageCount} 頁學習筆記 PDF 並自動建立手寫筆記本！
+            </div>
+            <div style={{ display: 'inline-flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+              {onOpenNotebook && (
+                <button
+                  type="button"
+                  className="primary"
+                  onClick={() => onOpenNotebook(noteSyncBanner.notebookId)}
+                  style={{ fontSize: '0.78rem', padding: '0.32rem 0.7rem' }}
+                >
+                  ✍️ 前往手寫筆記本批註
+                </button>
+              )}
+              <a
+                href={noteSyncBanner.pdfUrl}
+                download={noteSyncBanner.pdfFilename}
+                className="secondary"
+                style={{
+                  fontSize: '0.78rem',
+                  padding: '0.32rem 0.7rem',
+                  borderRadius: '6px',
+                  border: '1px solid var(--border-color)',
+                  backgroundColor: 'var(--surface-color)',
+                  color: 'var(--text-main)',
+                  textDecoration: 'none',
+                  fontWeight: 600,
+                }}
+              >
+                ⬇️ 下載 PDF 檔案
+              </a>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* 互動式翻面記憶卡 */}
@@ -437,6 +554,35 @@ export default function StudyToolsPanel({ courses = [] }) {
         contentToImport={importNoteContent}
         courses={courses}
       />
+
+      {/* 隱藏的 A4 PDF 排版容器，供 html2canvas + jspdf 轉換繁體中文與 KaTeX 公式 */}
+      {pdfDraftNote && (
+        <div
+          ref={pdfPrintRef}
+          style={{
+            position: 'fixed',
+            left: '-9999px',
+            top: 0,
+            width: '794px',
+            backgroundColor: '#ffffff',
+            color: '#0f172a',
+            padding: '44px 52px',
+            fontFamily: 'system-ui, -apple-system, "Noto Sans TC", sans-serif',
+            lineHeight: 1.7,
+            zIndex: -1,
+          }}
+        >
+          <div style={{ borderBottom: '2px solid #2563eb', paddingBottom: '12px', marginBottom: '20px' }}>
+            <div style={{ fontSize: '20px', fontWeight: 700, color: '#1e293b' }}>
+              {pdfDraftNote.title}
+            </div>
+            <div style={{ fontSize: '12px', color: '#64748b', marginTop: '4px' }}>
+              生成日期：{new Date().toLocaleDateString('zh-TW')} · 範圍：{currentScopeLabel}
+            </div>
+          </div>
+          <MarkdownRenderer content={pdfDraftNote.content} />
+        </div>
+      )}
     </div>
   );
 }

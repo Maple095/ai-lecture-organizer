@@ -108,4 +108,63 @@ describe('GoodNotes Notebooks & Pages API Tests', () => {
     expect(res.status).toBe(400);
     expect(res.body.error.code).toBe('CANNOT_DELETE_LAST_PAGE');
   });
+
+  test('POST /api/notebooks/:id/import-document creates background pages and canvas cards', async () => {
+    jest.spyOn(pool, 'query').mockImplementation(async (sql) => {
+      if (typeof sql === 'string' && sql.includes('FROM notebooks WHERE id = $1')) {
+        return { rowCount: 1, rows: [{ id: 'nb-1', paper_template: 'lined' }] };
+      }
+      if (typeof sql === 'string' && sql.includes('FROM documents')) {
+        return {
+          rowCount: 1,
+          rows: [{ id: 'doc-1', original_filename: '作業系統.pdf', file_extension: '.pdf', mime_type: 'application/pdf', page_count: 3 }],
+        };
+      }
+      if (typeof sql === 'string' && sql.includes('COALESCE(MAX(page_order), 0)')) {
+        return { rowCount: 1, rows: [{ max_order: 1 }] };
+      }
+      if (typeof sql === 'string' && sql.includes('INSERT INTO notebook_pages')) {
+        return {
+          rowCount: 1,
+          rows: [{ id: 'new-p-1', notebook_id: 'nb-1', page_order: 2, background_doc_id: 'doc-1', background_page_number: 1 }],
+        };
+      }
+      if (typeof sql === 'string' && sql.includes('FROM notebook_pages') && sql.includes('ORDER BY page_order DESC')) {
+        return {
+          rowCount: 1,
+          rows: [{ id: 'page-1', notebook_id: 'nb-1', page_order: 1, paper_template: 'lined', strokes_json: [], text_blocks_json: [] }],
+        };
+      }
+      if (typeof sql === 'string' && sql.includes('FROM document_chunks')) {
+        return { rowCount: 1, rows: [{ content: '行程排班演算法重點' }] };
+      }
+      if (typeof sql === 'string' && sql.includes('FROM notebook_pages p')) {
+        return {
+          rowCount: 1,
+          rows: [{ id: 'page-1', notebook_id: 'nb-1', paper_template: 'lined', strokes_json: [], text_blocks_json: [] }],
+        };
+      }
+      if (typeof sql === 'string' && sql.includes('UPDATE notebook_pages')) {
+        return {
+          rowCount: 1,
+          rows: [{ id: 'page-1', notebook_id: 'nb-1', text_blocks_json: [{ id: 'doc_card_1', type: 'doc_card', documentId: 'doc-1', pageNumber: 2 }] }],
+        };
+      }
+      return { rowCount: 1, rows: [] };
+    });
+
+    const pagesRes = await request(authApp)
+      .post('/api/notebooks/nb-1/import-document')
+      .send({ documentId: 'doc-1', pageNumbers: [1, 2], insertMode: 'pages' });
+    expect(pagesRes.status).toBe(201);
+    expect(pagesRes.body.data.insertMode).toBe('pages');
+    expect(pagesRes.body.data.createdPages).toHaveLength(2);
+
+    const cardRes = await request(authApp)
+      .post('/api/notebooks/nb-1/import-document')
+      .send({ documentId: 'doc-1', pageNumbers: [2], insertMode: 'canvas_card' });
+    expect(cardRes.status).toBe(201);
+    expect(cardRes.body.data.insertMode).toBe('canvas_card');
+    expect(cardRes.body.data.page.text_blocks_json).toHaveLength(1);
+  });
 });

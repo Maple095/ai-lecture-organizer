@@ -27,6 +27,7 @@ function MainDashboard() {
   const [refreshTrigger, setRefreshTrigger] = useState(0);
   const [courses, setCourses] = useState([]);
   const [selectedCourseId, setSelectedCourseId] = useState('all');
+  const [targetNotebookId, setTargetNotebookId] = useState(null);
 
   const loadCourses = useCallback(async () => {
     if (!user) {
@@ -161,7 +162,13 @@ function MainDashboard() {
       )}
 
       {activeView === 'study' && (
-        <StudyToolsPanel courses={courses} />
+        <StudyToolsPanel
+          courses={courses}
+          onOpenNotebook={(nbId) => {
+            setTargetNotebookId(nbId);
+            setActiveView('notebooks');
+          }}
+        />
       )}
 
       {activeView === 'graph' && (
@@ -169,7 +176,7 @@ function MainDashboard() {
       )}
 
       {activeView === 'notebooks' && (
-        <NotebookWorkspace courses={courses} />
+        <NotebookWorkspace courses={courses} initialNotebookId={targetNotebookId} />
       )}
 
       <AiSettingsModal
