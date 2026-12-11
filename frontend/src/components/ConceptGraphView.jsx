@@ -3,13 +3,16 @@ import { apiFetch } from '../utils/api';
 import { readStoredAiSettings } from './AiSettingsModal';
 import RightPreviewDrawer from './RightPreviewDrawer';
 
+const VIEWBOX_W = 1000;
+const VIEWBOX_H = 620;
+
 const CATEGORY_PALETTE = [
-  '#2563eb', // blue
-  '#7c3aed', // violet
-  '#059669', // emerald
-  '#0891b2', // cyan
-  '#d97706', // amber
-  '#db2777', // pink
+  '#6366f1', // indigo
+  '#8b5cf6', // violet
+  '#10b981', // emerald
+  '#06b6d4', // cyan
+  '#ec4899', // pink
+  '#3b82f6', // blue
 ];
 
 function getCategoryColor(category, categoryIndexMap) {
@@ -20,29 +23,73 @@ function getCategoryColor(category, categoryIndexMap) {
   return CATEGORY_PALETTE[idx % CATEGORY_PALETTE.length];
 }
 
+function measureTextUnits(str) {
+  let units = 0;
+  for (const ch of String(str || '')) {
+    units += /[\u4e00-\u9fa5\u3000-\u303f\uff00-\uffef]/.test(ch) ? 1.85 : 1;
+  }
+  return units;
+}
+
 /**
- * 純 JS 輕量力導向佈局：依節點數量與連線關係計算無外部套件衝突的座標
+ * 將概念名稱智慧換行（最多 2 行，絕不截斷成 ...），並計算自適應卡片寬高
  */
-function computeInitialLayout(nodes, edges, width = 900, height = 560) {
+function getNodeCardLayout(node) {
+  const raw = String(node?.label || node?.id || '').trim();
+  const importance = Math.min(5, Math.max(1, Number(node?.importance) || 3));
+  const totalUnits = measureTextUnits(raw);
+
+  let lines = [raw];
+  if (totalUnits > 18) {
+    if (raw.includes(' ')) {
+      const words = raw.split(/\s+/);
+      let line1 = '';
+      let line2 = '';
+      for (const w of words) {
+        if (!line1 || measureTextUnits(`${line1} ${w}`) <= totalUnits * 0.56) {
+          line1 = line1 ? `${line1} ${w}` : w;
+        } else {
+          line2 = line2 ? `${line2} ${w}` : w;
+        }
+      }
+      lines = line2 ? [line1, line2] : [line1];
+    } else {
+      const chars = Array.from(raw);
+      const mid = Math.ceil(chars.length / 2);
+      lines = [chars.slice(0, mid).join(''), chars.slice(mid).join('')];
+    }
+  }
+
+  const maxUnits = Math.max(...lines.map(measureTextUnits), 8);
+  const width = Math.round(Math.max(128, Math.min(250, maxUnits * 7.8 + 34 + (importance >= 4 ? 10 : 0))));
+  const height = lines.length > 1 ? 56 : 42;
+  return { lines, width, height };
+}
+
+/**
+ * 強化版防重疊力導向佈局：加大安全距離（>= 165px）與矩形碰撞分離
+ */
+function computeInitialLayout(nodes, edges, cardSizes) {
   const pos = {};
   const n = nodes.length;
   if (n === 0) return pos;
 
+  const width = 1160;
+  const height = 740;
   const cx = width / 2;
   const cy = height / 2;
-  const radius = Math.min(width, height) * 0.34;
+  const ringRadius = Math.max(220, Math.min(width, height) * 0.36 + n * 6);
 
   nodes.forEach((node, i) => {
     const angle = (2 * Math.PI * i) / n - Math.PI / 2;
     pos[node.id] = {
-      x: cx + radius * Math.cos(angle),
-      y: cy + radius * Math.sin(angle),
+      x: cx + ringRadius * Math.cos(angle),
+      y: cy + ringRadius * Math.sin(angle),
     };
   });
 
-  // 簡易力導向迭代（排斥力 + 邊彈簧吸引力）
-  const iterations = 70;
-  const k = Math.sqrt((width * height) / Math.max(1, n)) * 0.85;
+  const iterations = 110;
+  const k = Math.max(190, Math.sqrt((width * height) / Math.max(1, n)) * 1.05);
 
   for (let iter = 0; iter < iterations; iter++) {
     const disp = {};
@@ -50,15 +97,24 @@ function computeInitialLayout(nodes, edges, width = 900, height = 560) {
       disp[node.id] = { x: 0, y: 0 };
     });
 
-    // 節點間排斥力
+    // 1. 斥力與矩形防碰撞（確保任意兩卡片安全間距 >= 165px）
     for (let i = 0; i < n; i++) {
       for (let j = i + 1; j < n; j++) {
         const u = nodes[i].id;
         const v = nodes[j].id;
         const dx = pos[u].x - pos[v].x;
         const dy = pos[u].y - pos[v].y;
-        const dist = Math.max(12, Math.hypot(dx, dy));
-        const force = (k * k) / dist;
+        const dist = Math.max(10, Math.hypot(dx, dy));
+
+        const sU = cardSizes[u] || { width: 150, height: 48 };
+        const sV = cardSizes[v] || { width: 150, height: 48 };
+        const minSafeDist = Math.max(165, (sU.width + sV.width) * 0.56);
+
+        let force = (k * k) / dist;
+        if (dist < minSafeDist) {
+          force += (minSafeDist - dist) * 4.5;
+        }
+
         const fx = (dx / dist) * force;
         const fy = (dy / dist) * force;
         disp[u].x += fx;
@@ -68,13 +124,14 @@ function computeInitialLayout(nodes, edges, width = 900, height = 560) {
       }
     }
 
-    // 連線吸引力
+    // 2. 連線彈簧吸引力
     for (const edge of edges) {
       if (!pos[edge.source] || !pos[edge.target]) continue;
       const dx = pos[edge.source].x - pos[edge.target].x;
       const dy = pos[edge.source].y - pos[edge.target].y;
-      const dist = Math.max(12, Math.hypot(dx, dy));
-      const force = (dist * dist) / (k * 1.4);
+      const dist = Math.max(10, Math.hypot(dx, dy));
+      const idealLen = 210;
+      const force = ((dist - idealLen) * 0.12);
       const fx = (dx / dist) * force;
       const fy = (dy / dist) * force;
       disp[edge.source].x -= fx;
@@ -83,19 +140,85 @@ function computeInitialLayout(nodes, edges, width = 900, height = 560) {
       disp[edge.target].y += fy;
     }
 
-    // 向中心微弱重力，避免漂移過遠
-    const step = Math.max(4, 28 * (1 - iter / iterations));
+    // 3. 微弱向心重力 + 步長收斂
+    const step = Math.max(3, 32 * (1 - iter / iterations));
     nodes.forEach((node) => {
       const id = node.id;
-      disp[id].x += (cx - pos[id].x) * 0.04;
-      disp[id].y += (cy - pos[id].y) * 0.04;
+      disp[id].x += (cx - pos[id].x) * 0.03;
+      disp[id].y += (cy - pos[id].y) * 0.03;
       const d = Math.max(1, Math.hypot(disp[id].x, disp[id].y));
-      pos[id].x = Math.min(width - 70, Math.max(70, pos[id].x + (disp[id].x / d) * Math.min(d, step)));
-      pos[id].y = Math.min(height - 60, Math.max(60, pos[id].y + (disp[id].y / d) * Math.min(d, step)));
+      pos[id].x += (disp[id].x / d) * Math.min(d, step);
+      pos[id].y += (disp[id].y / d) * Math.min(d, step);
     });
   }
 
   return pos;
+}
+
+/**
+ * 計算節點邊界框並自動置中縮放至最適合視窗大小
+ */
+function computeFitView(nodes, pos, cardSizes) {
+  if (!nodes || nodes.length === 0) {
+    return { zoom: 1, pan: { x: 0, y: 0 } };
+  }
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+
+  for (const node of nodes) {
+    const p = pos[node.id];
+    if (!p) continue;
+    const size = cardSizes[node.id] || { width: 150, height: 48 };
+    minX = Math.min(minX, p.x - size.width / 2 - 24);
+    maxX = Math.max(maxX, p.x + size.width / 2 + 24);
+    minY = Math.min(minY, p.y - size.height / 2 - 24);
+    maxY = Math.max(maxY, p.y + size.height / 2 + 24);
+  }
+
+  if (!Number.isFinite(minX)) {
+    return { zoom: 1, pan: { x: 0, y: 0 } };
+  }
+
+  const boxW = Math.max(180, maxX - minX);
+  const boxH = Math.max(140, maxY - minY);
+  const padding = 64;
+  const fitZoom = Math.min(
+    1.3,
+    Math.max(0.4, Math.min((VIEWBOX_W - padding) / boxW, (VIEWBOX_H - padding) / boxH))
+  );
+  const centerX = (minX + maxX) / 2;
+  const centerY = (minY + maxY) / 2;
+
+  return {
+    zoom: Number(fitZoom.toFixed(3)),
+    pan: {
+      x: VIEWBOX_W / 2 - centerX * fitZoom,
+      y: VIEWBOX_H / 2 - centerY * fitZoom,
+    },
+  };
+}
+
+/**
+ * 計算從控制點 C 連向目標矩形卡片邊緣的交點，使箭頭精準停在卡片邊框外側
+ */
+function getRectEdgeIntersection(fromPt, targetCenter, targetSize, pad = 5) {
+  const dx = targetCenter.x - fromPt.x;
+  const dy = targetCenter.y - fromPt.y;
+  if (Math.abs(dx) < 0.001 && Math.abs(dy) < 0.001) {
+    return targetCenter;
+  }
+  const hw = targetSize.width / 2 + pad;
+  const hh = targetSize.height / 2 + pad;
+  const tx = Math.abs(dx) > 0.001 ? hw / Math.abs(dx) : Infinity;
+  const ty = Math.abs(dy) > 0.001 ? hh / Math.abs(dy) : Infinity;
+  const t = Math.min(tx, ty, 1);
+  return {
+    x: targetCenter.x - dx * t,
+    y: targetCenter.y - dy * t,
+  };
 }
 
 export default function ConceptGraphView({ courses = [] }) {
@@ -110,13 +233,39 @@ export default function ConceptGraphView({ courses = [] }) {
   const [building, setBuilding] = useState(false);
   const [error, setError] = useState('');
   const [selectedNode, setSelectedNode] = useState(null);
+  const [hoveredNodeId, setHoveredNodeId] = useState(null);
   const [previewState, setPreviewState] = useState(null);
 
-  // 畫布平移與縮放狀態
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
-  const dragStateRef = useRef(null); // { type: 'node'|'pan', nodeId?, startX, startY, origX, origY }
+  const dragStateRef = useRef(null);
   const svgRef = useRef(null);
+
+  const cardSizes = useMemo(() => {
+    const map = {};
+    nodes.forEach((node) => {
+      map[node.id] = getNodeCardLayout(node);
+    });
+    return map;
+  }, [nodes]);
+
+  const applyAutoLayoutAndFit = useCallback((targetNodes, targetEdges) => {
+    const sizes = {};
+    targetNodes.forEach((node) => {
+      sizes[node.id] = getNodeCardLayout(node);
+    });
+    const nextPos = computeInitialLayout(targetNodes, targetEdges, sizes);
+    const fit = computeFitView(targetNodes, nextPos, sizes);
+    setPositions(nextPos);
+    setZoom(fit.zoom);
+    setPan(fit.pan);
+  }, []);
+
+  const handleFitView = useCallback(() => {
+    const fit = computeFitView(nodes, positions, cardSizes);
+    setZoom(fit.zoom);
+    setPan(fit.pan);
+  }, [nodes, positions, cardSizes]);
 
   const loadGraph = useCallback(async (courseId) => {
     try {
@@ -133,16 +282,15 @@ export default function ConceptGraphView({ courses = [] }) {
       setNodes(fetchedNodes);
       setEdges(fetchedEdges);
       setUpdatedAt(json.data?.updatedAt || null);
-      setPositions(computeInitialLayout(fetchedNodes, fetchedEdges));
       setSelectedNode(null);
-      setZoom(1);
-      setPan({ x: 0, y: 0 });
+      setHoveredNodeId(null);
+      applyAutoLayoutAndFit(fetchedNodes, fetchedEdges);
     } catch (err) {
       setError(err.message);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [applyAutoLayoutAndFit]);
 
   useEffect(() => {
     loadGraph(selectedCourseId);
@@ -172,10 +320,9 @@ export default function ConceptGraphView({ courses = [] }) {
       setNodes(builtNodes);
       setEdges(builtEdges);
       setUpdatedAt(json.data?.updatedAt || new Date().toISOString());
-      setPositions(computeInitialLayout(builtNodes, builtEdges));
       setSelectedNode(null);
-      setZoom(1);
-      setPan({ x: 0, y: 0 });
+      setHoveredNodeId(null);
+      applyAutoLayoutAndFit(builtNodes, builtEdges);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -204,6 +351,24 @@ export default function ConceptGraphView({ courses = [] }) {
     return set;
   }, [nodes, trimmedKeyword]);
 
+  const activeFocusId = hoveredNodeId || selectedNode?.id || null;
+  const focusedNeighborIds = useMemo(() => {
+    if (!activeFocusId) return null;
+    const set = new Set([activeFocusId]);
+    edges.forEach((e) => {
+      if (e.source === activeFocusId) set.add(e.target);
+      if (e.target === activeFocusId) set.add(e.source);
+    });
+    return set;
+  }, [activeFocusId, edges]);
+
+  // 檢查雙向邊以錯開貝茲曲線弧度
+  const edgePairSet = useMemo(() => {
+    const set = new Set();
+    edges.forEach((e) => set.add(`${e.source}__${e.target}`));
+    return set;
+  }, [edges]);
+
   function handleCanvasPointerDown(e) {
     if (e.target.closest('[data-graph-node="true"]')) return;
     dragStateRef.current = {
@@ -212,12 +377,13 @@ export default function ConceptGraphView({ courses = [] }) {
       startY: e.clientY,
       origX: pan.x,
       origY: pan.y,
+      moved: false,
     };
   }
 
   function handleNodePointerDown(e, node) {
     e.stopPropagation();
-    const pos = positions[node.id] || { x: 450, y: 280 };
+    const pos = positions[node.id] || { x: 500, y: 310 };
     dragStateRef.current = {
       type: 'node',
       nodeId: node.id,
@@ -258,7 +424,7 @@ export default function ConceptGraphView({ courses = [] }) {
   function handleWheel(e) {
     e.preventDefault();
     const factor = e.deltaY < 0 ? 1.1 : 0.9;
-    setZoom((prev) => Math.min(2.4, Math.max(0.45, Number((prev * factor).toFixed(2)))));
+    setZoom((prev) => Math.min(2.4, Math.max(0.35, Number((prev * factor).toFixed(3)))));
   }
 
   const relatedLinks = useMemo(() => {
@@ -331,38 +497,17 @@ export default function ConceptGraphView({ courses = [] }) {
                 backgroundColor: 'var(--bg-input)',
                 color: 'var(--text-main)',
                 fontSize: '0.82rem',
-                width: '190px',
+                width: '200px',
               }}
             />
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
-            <button
-              type="button"
-              className="secondary"
-              onClick={() => setZoom((z) => Math.min(2.4, Number((z + 0.15).toFixed(2))))}
-              style={{ padding: '0.32rem 0.55rem', fontSize: '0.8rem' }}
-              title="放大"
-            >
-              ＋
-            </button>
-            <button
-              type="button"
-              className="secondary"
-              onClick={() => setZoom((z) => Math.max(0.45, Number((z - 0.15).toFixed(2))))}
-              style={{ padding: '0.32rem 0.55rem', fontSize: '0.8rem' }}
-              title="縮小"
-            >
-              －
-            </button>
-            <button
-              type="button"
-              className="secondary"
-              onClick={() => { setZoom(1); setPan({ x: 0, y: 0 }); }}
-              style={{ padding: '0.32rem 0.6rem', fontSize: '0.78rem' }}
-            >
-              重置視角
-            </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+            {updatedAt && (
+              <span style={{ fontSize: '0.73rem', color: 'var(--text-muted)' }}>
+                {nodes.length} 節點 · {edges.length} 關聯
+              </span>
+            )}
             <button
               type="button"
               className="primary"
@@ -373,33 +518,6 @@ export default function ConceptGraphView({ courses = [] }) {
               {building ? '✨ AI 萃取概念網絡中...' : '✨ AI 生成／更新知識圖譜'}
             </button>
           </div>
-        </div>
-
-        {/* 圖例與錯誤提示 */}
-        <div style={{
-          padding: '0.4rem 1rem',
-          backgroundColor: 'var(--surface-muted)',
-          borderBottom: '1px solid var(--border-color)',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: '0.75rem',
-          fontSize: '0.75rem',
-          color: 'var(--text-muted)',
-          flexWrap: 'wrap',
-        }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', flexWrap: 'wrap' }}>
-            <span>🖱️ 拖曳節點調整位置 · 拖曳空白處平移 · 滾輪縮放</span>
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>
-              <span style={{ width: '10px', height: '10px', borderRadius: '50%', border: '2px solid #f59e0b', display: 'inline-block' }} />
-              金橘光暈＝歷屆考點概念
-            </span>
-          </div>
-          {updatedAt && (
-            <span>
-              最後更新：{new Date(updatedAt).toLocaleString('zh-TW', { hour12: false })}（{nodes.length} 節點 / {edges.length} 關聯）
-            </span>
-          )}
         </div>
 
         {error && (
@@ -463,63 +581,105 @@ export default function ConceptGraphView({ courses = [] }) {
               ref={svgRef}
               width="100%"
               height="100%"
-              viewBox="0 0 900 560"
+              viewBox={`0 0 ${VIEWBOX_W} ${VIEWBOX_H}`}
               onPointerDown={handleCanvasPointerDown}
+              onClick={() => setSelectedNode(null)}
               style={{ display: 'block', width: '100%', height: '100%' }}
             >
               <defs>
                 <marker
-                  id="graph-arrow"
+                  id="graph-arrow-normal"
                   viewBox="0 0 10 10"
-                  refX="10"
+                  refX="9"
                   refY="5"
-                  markerWidth="6"
-                  markerHeight="6"
-                  orient="auto-start-reverse"
+                  markerWidth="6.5"
+                  markerHeight="6.5"
+                  orient="auto"
                 >
                   <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--text-muted)" />
                 </marker>
+                <marker
+                  id="graph-arrow-active"
+                  viewBox="0 0 10 10"
+                  refX="9"
+                  refY="5"
+                  markerWidth="7"
+                  markerHeight="7"
+                  orient="auto"
+                >
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--primary)" />
+                </marker>
+                <filter id="hot-node-glow" x="-20%" y="-20%" width="140%" height="140%">
+                  <feDropShadow dx="0" dy="0" stdDeviation="4" floodColor="#f43f5e" floodOpacity="0.45" />
+                </filter>
               </defs>
 
               <g transform={`translate(${pan.x}, ${pan.y}) scale(${zoom})`}>
-                {/* 關聯邊 (Edges) */}
+                {/* 貝茲曲線關聯邊與方向箭頭 */}
                 {edges.map((edge, idx) => {
                   const s = positions[edge.source];
                   const t = positions[edge.target];
                   if (!s || !t) return null;
-                  const midX = (s.x + t.x) / 2;
-                  const midY = (s.y + t.y) / 2;
-                  const isHighlighted = selectedNode && (edge.source === selectedNode.id || edge.target === selectedNode.id);
+
+                  const dx = t.x - s.x;
+                  const dy = t.y - s.y;
+                  const dist = Math.max(1, Math.hypot(dx, dy));
+                  const nx = -dy / dist;
+                  const ny = dx / dist;
+
+                  const hasReverse = edgePairSet.has(`${edge.target}__${edge.source}`);
+                  const curveOffset = hasReverse ? 38 : 20;
+                  const ctrlX = (s.x + t.x) / 2 + nx * curveOffset;
+                  const ctrlY = (s.y + t.y) / 2 + ny * curveOffset;
+
+                  const targetSize = cardSizes[edge.target] || { width: 150, height: 48 };
+                  const endPt = getRectEdgeIntersection({ x: ctrlX, y: ctrlY }, t, targetSize, 4);
+
+                  const pathD = `M ${s.x} ${s.y} Q ${ctrlX} ${ctrlY} ${endPt.x} ${endPt.y}`;
+                  const labelX = 0.25 * s.x + 0.5 * ctrlX + 0.25 * endPt.x;
+                  const labelY = 0.25 * s.y + 0.5 * ctrlY + 0.25 * endPt.y;
+
+                  const isFocusConnected = activeFocusId
+                    ? (edge.source === activeFocusId || edge.target === activeFocusId)
+                    : false;
+                  const isSearchDimmed = matchedNodeIds && (!matchedNodeIds.has(edge.source) && !matchedNodeIds.has(edge.target));
+                  const isFocusDimmed = activeFocusId && !isFocusConnected;
+                  const opacity = (isSearchDimmed || isFocusDimmed) ? 0.18 : 0.92;
+
+                  const labelText = edge.relation || '';
+                  const pillW = Math.max(46, measureTextUnits(labelText) * 6.5 + 16);
+
                   return (
-                    <g key={`${edge.source}-${edge.target}-${idx}`} opacity={matchedNodeIds && !isHighlighted ? 0.35 : 0.9}>
-                      <line
-                        x1={s.x}
-                        y1={s.y}
-                        x2={t.x}
-                        y2={t.y}
-                        stroke={isHighlighted ? 'var(--primary)' : 'var(--border-color)'}
-                        strokeWidth={isHighlighted ? 2.4 : 1.5}
-                        markerEnd="url(#graph-arrow)"
+                    <g key={`${edge.source}-${edge.target}-${idx}`} opacity={opacity} style={{ transition: 'opacity 0.18s ease' }}>
+                      <path
+                        d={pathD}
+                        fill="none"
+                        stroke={isFocusConnected ? 'var(--primary)' : 'var(--text-muted)'}
+                        strokeOpacity={isFocusConnected ? 0.95 : 0.55}
+                        strokeWidth={isFocusConnected ? 2.4 : 1.5}
+                        markerEnd={isFocusConnected ? 'url(#graph-arrow-active)' : 'url(#graph-arrow-normal)'}
                       />
-                      {edge.relation && (
-                        <g transform={`translate(${midX}, ${midY})`}>
+                      {labelText && (
+                        <g transform={`translate(${labelX}, ${labelY})`}>
                           <rect
-                            x={-28}
+                            x={-pillW / 2}
                             y={-9}
-                            width={56}
+                            width={pillW}
                             height={18}
-                            rx={4}
+                            rx={5}
                             fill="var(--surface-color)"
-                            stroke="var(--border-color)"
-                            strokeWidth={0.8}
+                            fillOpacity={0.94}
+                            stroke={isFocusConnected ? 'var(--primary-border)' : 'var(--border-color)'}
+                            strokeWidth={0.9}
                           />
                           <text
                             textAnchor="middle"
                             dominantBaseline="central"
                             fontSize="9.5"
-                            fill="var(--text-muted)"
+                            fontWeight={isFocusConnected ? '700' : '500'}
+                            fill={isFocusConnected ? 'var(--primary)' : 'var(--text-muted)'}
                           >
-                            {edge.relation}
+                            {labelText}
                           </text>
                         </g>
                       )}
@@ -527,15 +687,31 @@ export default function ConceptGraphView({ courses = [] }) {
                   );
                 })}
 
-                {/* 概念節點 (Nodes) */}
+                {/* 自適應圓角卡片節點 */}
                 {nodes.map((node) => {
-                  const p = positions[node.id] || { x: 450, y: 280 };
-                  const importance = Math.min(5, Math.max(1, Number(node.importance) || 3));
-                  const r = 16 + importance * 4.5;
-                  const fillColor = categoryColorMap[node.category || '一般講義'] || '#2563eb';
-                  const isExamHot = Number(node.examHitCount || 0) > 0;
+                  const p = positions[node.id] || { x: 500, y: 310 };
+                  const layout = cardSizes[node.id] || { lines: [node.label], width: 150, height: 48 };
+                  const { lines, width: cardW, height: cardH } = layout;
+
+                  const catColor = categoryColorMap[node.category || '一般講義'] || '#6366f1';
+                  const hits = Number(node.examHitCount || 0);
+                  const isHighExam = hits >= 3;
+                  const isMedExam = hits >= 1 && hits < 3;
                   const isSelected = selectedNode?.id === node.id;
-                  const dimmed = matchedNodeIds && !matchedNodeIds.has(node.id);
+
+                  const isDimmedBySearch = matchedNodeIds && !matchedNodeIds.has(node.id);
+                  const isDimmedByFocus = focusedNeighborIds && !focusedNeighborIds.has(node.id);
+                  const opacity = (isDimmedBySearch || isDimmedByFocus) ? 0.22 : 1;
+
+                  const borderColor = isSelected
+                    ? 'var(--primary)'
+                    : isHighExam
+                      ? '#f43f5e'
+                      : isMedExam
+                        ? '#f59e0b'
+                        : catColor;
+
+                  const strokeW = isSelected ? 2.8 : (isHighExam || isMedExam ? 2.2 : 1.6);
 
                   return (
                     <g
@@ -543,58 +719,101 @@ export default function ConceptGraphView({ courses = [] }) {
                       data-graph-node="true"
                       transform={`translate(${p.x}, ${p.y})`}
                       onPointerDown={(e) => handleNodePointerDown(e, node)}
+                      onMouseEnter={() => setHoveredNodeId(node.id)}
+                      onMouseLeave={() => setHoveredNodeId((prev) => (prev === node.id ? null : prev))}
                       onClick={(e) => {
                         e.stopPropagation();
                         setSelectedNode(node);
                       }}
-                      style={{ cursor: 'pointer', opacity: dimmed ? 0.25 : 1 }}
+                      filter={isHighExam ? 'url(#hot-node-glow)' : undefined}
+                      style={{ cursor: 'pointer', opacity, transition: 'opacity 0.18s ease' }}
                     >
-                      {isExamHot && (
-                        <circle
-                          r={r + 7}
-                          fill="none"
-                          stroke="#f59e0b"
-                          strokeWidth={3}
-                          strokeDasharray="4 2"
-                          opacity={0.9}
-                        />
-                      )}
-                      {isSelected && (
-                        <circle
-                          r={r + 11}
-                          fill="none"
-                          stroke="var(--primary)"
-                          strokeWidth={2.5}
-                        />
-                      )}
-                      <circle
-                        r={r}
-                        fill={fillColor}
-                        stroke="var(--surface-color)"
-                        strokeWidth={2.5}
+                      {/* 卡片主體 */}
+                      <rect
+                        x={-cardW / 2}
+                        y={-cardH / 2}
+                        width={cardW}
+                        height={cardH}
+                        rx={14}
+                        ry={14}
+                        fill="var(--surface-color)"
+                        stroke={borderColor}
+                        strokeWidth={strokeW}
                       />
-                      <text
-                        y={0}
-                        textAnchor="middle"
-                        dominantBaseline="central"
-                        fontSize={importance >= 4 ? '11.5' : '10.5'}
-                        fontWeight="700"
-                        fill="#ffffff"
-                        style={{ pointerEvents: 'none' }}
-                      >
-                        {node.label.length > 8 ? `${node.label.slice(0, 7)}…` : node.label}
-                      </text>
-                      {isExamHot && (
+                      {/* 左側分類色條 */}
+                      <rect
+                        x={-cardW / 2 + 5}
+                        y={-cardH / 2 + 8}
+                        width={4}
+                        height={cardH - 16}
+                        rx={2}
+                        fill={catColor}
+                      />
+                      {/* 完整概念文字（支援最多 2 行換行，不截斷） */}
+                      {lines.length === 1 ? (
                         <text
-                          y={-r - 9}
+                          x={4}
+                          y={0}
                           textAnchor="middle"
-                          fontSize="10"
+                          dominantBaseline="central"
+                          fontSize="12"
                           fontWeight="700"
-                          fill="#f59e0b"
+                          fill="var(--text-main)"
                           style={{ pointerEvents: 'none' }}
                         >
-                          🔥{node.examHitCount}
+                          {lines[0]}
                         </text>
+                      ) : (
+                        <>
+                          <text
+                            x={4}
+                            y={-8}
+                            textAnchor="middle"
+                            dominantBaseline="central"
+                            fontSize="11.5"
+                            fontWeight="700"
+                            fill="var(--text-main)"
+                            style={{ pointerEvents: 'none' }}
+                          >
+                            {lines[0]}
+                          </text>
+                          <text
+                            x={4}
+                            y={9}
+                            textAnchor="middle"
+                            dominantBaseline="central"
+                            fontSize="11.5"
+                            fontWeight="700"
+                            fill="var(--text-main)"
+                            style={{ pointerEvents: 'none' }}
+                          >
+                            {lines[1]}
+                          </text>
+                        </>
+                      )}
+
+                      {/* 右上角考題命中數實心小膠囊徽章 */}
+                      {hits > 0 && (
+                        <g transform={`translate(${cardW / 2 - 12}, ${-cardH / 2})`}>
+                          <rect
+                            x={-18}
+                            y={-10}
+                            width={36}
+                            height={20}
+                            rx={10}
+                            fill={isHighExam ? '#f43f5e' : '#f59e0b'}
+                          />
+                          <text
+                            textAnchor="middle"
+                            dominantBaseline="central"
+                            fontSize="10"
+                            fontWeight="800"
+                            fill="#ffffff"
+                            style={{ pointerEvents: 'none' }}
+                          >
+                            🔥{hits}
+                          </text>
+                        </g>
                       )}
                     </g>
                   );
@@ -603,7 +822,100 @@ export default function ConceptGraphView({ courses = [] }) {
             </svg>
           )}
 
-          {/* 浮動概念詳情資訊卡 */}
+          {/* 右下角半透明懸浮控制列 (HUD) 與圖例 */}
+          {nodes.length > 0 && (
+            <div style={{
+              position: 'absolute',
+              right: '1rem',
+              bottom: '1rem',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'flex-end',
+              gap: '0.45rem',
+              zIndex: 15,
+            }}>
+              <div style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '0.35rem',
+                padding: '0.4rem 0.55rem',
+                borderRadius: '10px',
+                backgroundColor: 'var(--surface-color)',
+                border: '1px solid var(--border-color)',
+                boxShadow: 'var(--shadow-sm)',
+                opacity: 0.94,
+              }}>
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={handleFitView}
+                  style={{ fontSize: '0.75rem', padding: '0.26rem 0.55rem' }}
+                  title="置中並縮放至全覽畫面"
+                >
+                  🎯 置中全覽
+                </button>
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() => applyAutoLayoutAndFit(nodes, edges)}
+                  style={{ fontSize: '0.75rem', padding: '0.26rem 0.55rem' }}
+                  title="重新計算防重疊排版"
+                >
+                  🔄 重新整理排版
+                </button>
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() => setZoom((z) => Math.max(0.35, Number((z - 0.15).toFixed(3))))}
+                  style={{ fontSize: '0.78rem', padding: '0.26rem 0.5rem' }}
+                  title="縮小"
+                >
+                  －
+                </button>
+                <span style={{ fontSize: '0.72rem', fontWeight: 600, color: 'var(--text-muted)', minWidth: '40px', textAlign: 'center' }}>
+                  {Math.round(zoom * 100)}%
+                </span>
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() => setZoom((z) => Math.min(2.4, Number((z + 0.15).toFixed(3))))}
+                  style={{ fontSize: '0.78rem', padding: '0.26rem 0.5rem' }}
+                  title="放大"
+                >
+                  ＋
+                </button>
+              </div>
+
+              <div style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '0.75rem',
+                padding: '0.32rem 0.7rem',
+                borderRadius: '8px',
+                backgroundColor: 'var(--surface-color)',
+                border: '1px solid var(--border-color)',
+                fontSize: '0.71rem',
+                color: 'var(--text-muted)',
+                opacity: 0.92,
+              }}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.25rem' }}>
+                  <span style={{ width: '10px', height: '10px', borderRadius: '3px', border: '2px solid #f43f5e', display: 'inline-block' }} />
+                  高頻考點 (≥3)
+                </span>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.25rem' }}>
+                  <span style={{ width: '10px', height: '10px', borderRadius: '3px', border: '2px solid #f59e0b', display: 'inline-block' }} />
+                  歷屆考點 (1~2)
+                </span>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.25rem' }}>
+                  <span style={{ width: '10px', height: '10px', borderRadius: '3px', border: '2px solid #6366f1', display: 'inline-block' }} />
+                  一般概念
+                </span>
+                <span>→ 前置/關聯方向</span>
+              </div>
+            </div>
+          )}
+
+          {/* 左下角浮動概念詳情資訊卡 */}
           {selectedNode && (
             <div style={{
               position: 'absolute',
