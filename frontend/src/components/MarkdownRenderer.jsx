@@ -118,7 +118,7 @@ export function preprocessMarkdownMath(content) {
     .join('');
 }
 
-export default function MarkdownRenderer({ content, onCitationClick, onTimestampClick }) {
+export default function MarkdownRenderer({ content, sources = [], onCitationClick, onTimestampClick }) {
   if (!content) return null;
 
   const processed = preprocessMarkdownMath(content);
@@ -132,11 +132,22 @@ export default function MarkdownRenderer({ content, onCitationClick, onTimestamp
           a({ href, children, ...props }) {
             if (href && href.startsWith('#citation-')) {
               const num = parseInt(href.replace('#citation-', ''), 10);
+              const matchedSource = Array.isArray(sources)
+                ? (sources.find((s) => s.citationIndex === num) || sources[num - 1] || null)
+                : null;
               return (
                 <button
                   type="button"
-                  onClick={() => onCitationClick && onCitationClick(num)}
-                  title={onCitationClick ? `點擊查看來源 ${num} 原文` : undefined}
+                  className="cursor-pointer hover:brightness-110 hover:underline"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (onCitationClick) {
+                      onCitationClick(num, sources, matchedSource);
+                    }
+                  }}
+                  title={matchedSource
+                    ? `點擊查看來源 ${num}：${matchedSource.filename || ''}${matchedSource.pageNumber ? ` (第 ${matchedSource.pageNumber} 頁)` : ''}`
+                    : `點擊查看來源 ${num} 原文`}
                   style={{
                     display: 'inline-flex',
                     alignItems: 'center',
@@ -149,7 +160,7 @@ export default function MarkdownRenderer({ content, onCitationClick, onTimestamp
                     padding: '0.05rem 0.45rem',
                     margin: '0 0.18rem',
                     verticalAlign: 'baseline',
-                    cursor: onCitationClick ? 'pointer' : 'default',
+                    cursor: 'pointer',
                   }}
                 >
                   [{children}]

@@ -543,9 +543,11 @@ export async function generateStudyNotes({
     : `${chunks[0].original_filename} - AI 學習筆記`;
 
   const insertSql = `
-    INSERT INTO notes (user_id, course_id, document_id, title, content)
-    VALUES ($1, $2, $3, $4, $5)
-    RETURNING id, user_id, course_id, document_id, title, content, created_at, updated_at;
+    INSERT INTO notes (user_id, course_id, document_id, title, content, sources_json)
+    VALUES ($1, $2, $3, $4, $5, $6::jsonb)
+    RETURNING id, user_id, course_id, document_id, title, content,
+              COALESCE(sources_json, '[]'::jsonb) AS sources,
+              created_at, updated_at;
   `;
   const noteRes = await query(insertSql, [
     userId,
@@ -553,10 +555,16 @@ export async function generateStudyNotes({
     documentId || null,
     noteTitle.slice(0, 255),
     aiResult.content,
+    JSON.stringify(citations),
   ]);
 
+  const savedNote = noteRes.rows[0] || {};
+  if (!Array.isArray(savedNote.sources)) {
+    savedNote.sources = citations;
+  }
+
   return {
-    note: noteRes.rows[0],
+    note: savedNote,
     citations,
     model: aiResult.model,
   };
@@ -565,7 +573,7 @@ export async function generateStudyNotes({
 /**
  * 直接將指定內容保存至 notes 資料表（供對話「存為筆記」使用）
  */
-export async function saveStudyNote({ userId, title, content, documentId = null, courseId = null }) {
+export async function saveStudyNote({ userId, title, content, documentId = null, courseId = null, sources = [] }) {
   const cleanTitle = (typeof title === 'string' && title.trim()) ? title.trim().slice(0, 255) : 'AI 問答精選筆記';
   const cleanContent = typeof content === 'string' ? content.trim() : '';
   if (!cleanContent) {
@@ -575,12 +583,15 @@ export async function saveStudyNote({ userId, title, content, documentId = null,
     throw err;
   }
 
+  const safeSources = Array.isArray(sources) ? sources : [];
   const sql = `
-    INSERT INTO notes (user_id, course_id, document_id, title, content)
-    VALUES ($1, $2, $3, $4, $5)
-    RETURNING id, user_id, course_id, document_id, title, content, created_at, updated_at;
+    INSERT INTO notes (user_id, course_id, document_id, title, content, sources_json)
+    VALUES ($1, $2, $3, $4, $5, $6::jsonb)
+    RETURNING id, user_id, course_id, document_id, title, content,
+              COALESCE(sources_json, '[]'::jsonb) AS sources,
+              created_at, updated_at;
   `;
-  const res = await query(sql, [userId, courseId || null, documentId || null, cleanTitle, cleanContent]);
+  const res = await query(sql, [userId, courseId || null, documentId || null, cleanTitle, cleanContent, JSON.stringify(safeSources)]);
   return res.rows[0];
 }
 
@@ -589,7 +600,9 @@ export async function saveStudyNote({ userId, title, content, documentId = null,
  */
 export async function listStudyNotes({ userId }) {
   const sql = `
-    SELECT id, user_id, course_id, document_id, title, content, created_at, updated_at
+    SELECT id, user_id, course_id, document_id, title, content,
+           COALESCE(sources_json, '[]'::jsonb) AS sources,
+           created_at, updated_at
     FROM notes
     WHERE user_id = $1
     ORDER BY created_at DESC

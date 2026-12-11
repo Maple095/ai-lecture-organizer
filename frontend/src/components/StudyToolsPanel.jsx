@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import MarkdownRenderer from './MarkdownRenderer';
 import InteractiveQuizCard from './InteractiveQuizCard';
 import InteractiveFlashcard from './InteractiveFlashcard';
+import RightPreviewDrawer from './RightPreviewDrawer';
 import { readStoredAiSettings } from './AiSettingsModal';
 import { apiFetch } from '../utils/api';
 
@@ -15,9 +16,10 @@ export default function StudyToolsPanel({ courses = [] }) {
   const [loadingMode, setLoadingMode] = useState(''); // '' | 'notes' | 'quiz'
   const [error, setError] = useState('');
 
-  // 學習筆記狀態
+  // 學習筆記狀態與預覽抽屜狀態
   const [activeNote, setActiveNote] = useState(null);
   const [savedNotes, setSavedNotes] = useState([]);
+  const [previewState, setPreviewState] = useState(null);
 
   // 5 題隨堂測驗與記憶卡狀態
   const [quizQuestions, setQuizQuestions] = useState([]);
@@ -74,8 +76,15 @@ export default function StudyToolsPanel({ courses = [] }) {
       if (!res.ok || !json.success) {
         throw new Error(json.error?.message || '生成學習筆記失敗');
       }
-      setActiveNote(json.data.note);
-      setSavedNotes((prev) => [json.data.note, ...prev]);
+      const rawNote = json.data.note || {};
+      const noteWithSources = {
+        ...rawNote,
+        sources: Array.isArray(rawNote.sources) && rawNote.sources.length > 0
+          ? rawNote.sources
+          : (json.data.citations || []),
+      };
+      setActiveNote(noteWithSources);
+      setSavedNotes((prev) => [noteWithSources, ...prev]);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -146,8 +155,61 @@ export default function StudyToolsPanel({ courses = [] }) {
       ? (documents.find((d) => d.id === selectedDocumentId)?.original_filename || '講義練習')
       : '全部講義';
 
+  function handleNoteCitationClick(citationNum, sourcesList, matchedSource) {
+    const resolvedSource = matchedSource
+      || (Array.isArray(sourcesList)
+        ? (sourcesList.find((s) => s.citationIndex === citationNum) || sourcesList[citationNum - 1])
+        : null)
+      || (Array.isArray(activeNote?.sources)
+        ? (activeNote.sources.find((s) => s.citationIndex === citationNum) || activeNote.sources[citationNum - 1])
+        : null);
+
+    if (resolvedSource && resolvedSource.documentId) {
+      const docMeta = documents.find((d) => d.id === resolvedSource.documentId);
+      setPreviewState({
+        documentId: resolvedSource.documentId,
+        filename: resolvedSource.filename || resolvedSource.title || docMeta?.original_filename || '講義原文',
+        fileExtension: resolvedSource.fileExtension || docMeta?.file_extension,
+        pageNumber: resolvedSource.pageNumber ?? resolvedSource.sourceLocation?.pageNumber ?? null,
+        snippet: resolvedSource.snippet || resolvedSource.content || '',
+        sourceLocation: resolvedSource.sourceLocation,
+        mimeType: docMeta?.mime_type,
+        startSeconds: resolvedSource.sourceLocation?.startSeconds ?? 0,
+        courseId: activeNote?.course_id || (scopeType === 'course' ? selectedCourseId : null),
+      });
+      return;
+    }
+
+    // 兜底保險：舊筆記無 sources 時，從筆記綁定講義、當前篩選範圍或單一講義中自動匹配
+    let fallbackDoc = null;
+    if (activeNote?.document_id) {
+      fallbackDoc = documents.find((d) => d.id === activeNote.document_id);
+    } else if (scopeType === 'document' && selectedDocumentId) {
+      fallbackDoc = documents.find((d) => d.id === selectedDocumentId);
+    } else if (scopeType === 'course' && selectedCourseId) {
+      const courseDocs = documents.filter((d) => d.course_id === selectedCourseId);
+      if (courseDocs.length >= 1) fallbackDoc = courseDocs[0];
+    } else if (activeNote?.course_id) {
+      const noteCourseDocs = documents.filter((d) => d.course_id === activeNote.course_id);
+      if (noteCourseDocs.length >= 1) fallbackDoc = noteCourseDocs[0];
+    } else if (documents.length === 1) {
+      fallbackDoc = documents[0];
+    }
+
+    if (fallbackDoc) {
+      setPreviewState({
+        documentId: fallbackDoc.id,
+        filename: fallbackDoc.original_filename,
+        fileExtension: fallbackDoc.file_extension,
+        mimeType: fallbackDoc.mime_type,
+        courseId: fallbackDoc.course_id || null,
+      });
+    }
+  }
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+    <div style={{ display: 'flex', gap: '1.25rem', alignItems: 'flex-start' }}>
+      <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
       {/* 控制面板 */}
       <div className="card">
         <h3 style={{ fontSize: '1.1rem', fontWeight: 700, color: 'var(--primary)', marginBottom: '0.35rem' }}>
@@ -335,11 +397,21 @@ export default function StudyToolsPanel({ courses = [] }) {
               <div style={{ fontSize: '1rem', fontWeight: 700, marginBottom: '0.75rem', color: 'var(--text-main)' }}>
                 {activeNote.title}
               </div>
-              <MarkdownRenderer content={activeNote.content} />
+              <MarkdownRenderer
+                content={activeNote.content}
+                sources={activeNote.sources || []}
+                onCitationClick={handleNoteCitationClick}
+              />
             </div>
           )}
         </div>
       )}
+      </div>
+
+      <RightPreviewDrawer
+        previewState={previewState}
+        onClose={() => setPreviewState(null)}
+      />
     </div>
   );
 }

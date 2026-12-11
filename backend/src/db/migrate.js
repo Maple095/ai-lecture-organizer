@@ -209,6 +209,9 @@ CREATE TABLE IF NOT EXISTS "concept_graphs" (
   "updated_at" timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS "idx_concept_graphs_user_course" ON "concept_graphs"("user_id", "course_id");
+
+-- 學習筆記引用來源 JSONB 欄位（支援點擊 [來源 N] 跳轉原文）
+ALTER TABLE "notes" ADD COLUMN IF NOT EXISTS "sources_json" jsonb NOT NULL DEFAULT '[]'::jsonb;
 `;
 
 export async function runMigration() {

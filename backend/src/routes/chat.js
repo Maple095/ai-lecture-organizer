@@ -408,13 +408,14 @@ router.post('/study-notes', async (req, res, next) => {
  */
 router.post('/notes', async (req, res, next) => {
   try {
-    const { title, content, documentId, courseId } = req.body || {};
+    const { title, content, documentId, courseId, sources } = req.body || {};
     const note = await saveStudyNote({
       userId: req.user.id,
       title,
       content,
       documentId,
       courseId,
+      sources,
     });
     return successResponse(res, { note }, 201, '已存入學習筆記');
   } catch (err) {

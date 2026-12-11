@@ -266,6 +266,7 @@ export default function AiChatPanel({
           title: title.trim() || defaultTitle,
           content: msg.content,
           documentId: checkedDocIds.length === 1 ? checkedDocIds[0] : null,
+          sources: Array.isArray(msg.citations) ? msg.citations : [],
         }),
       });
       const json = await res.json();
@@ -968,6 +969,7 @@ export default function AiChatPanel({
                         ) : (
                           <MarkdownRenderer
                             content={msg.content || (loading ? '正在組織回答...' : '')}
+                            sources={msg.citations || []}
                             onCitationClick={(num) => handleInlineCitationClick(msg.citations, num, relatedUserQuestion)}
                             onTimestampClick={(sec) => handleTimestampJump(msg, sec)}
                           />
