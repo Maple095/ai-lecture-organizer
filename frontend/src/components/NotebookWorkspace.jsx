@@ -263,6 +263,49 @@ export default function NotebookWorkspace({ courses = [], initialNotebookId = nu
   const [undoStack, setUndoStack] = useState([]);
   const [redoStack, setRedoStack] = useState([]);
   const saveTimerRef = useRef(null);
+  const canvasScrollRef = useRef(null);
+
+  // 鍵盤快捷鍵縮放 (Ctrl/Cmd + =/+/-/0)，焦點在輸入框或文字編輯時放行
+  useEffect(() => {
+    function handleKeyDown(e) {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      const activeEl = document.activeElement;
+      const tag = activeEl?.tagName?.toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || activeEl?.isContentEditable) {
+        return;
+      }
+
+      if (e.key === '=' || e.key === '+' || e.code === 'NumpadAdd' || e.code === 'Equal') {
+        e.preventDefault();
+        setZoom((z) => Math.min(2.5, Math.round((z + 0.15) * 100) / 100));
+      } else if (e.key === '-' || e.key === '_' || e.code === 'NumpadSubtract' || e.code === 'Minus') {
+        e.preventDefault();
+        setZoom((z) => Math.max(0.5, Math.round((z - 0.15) * 100) / 100));
+      } else if (e.key === '0' || e.code === 'Numpad0' || e.code === 'Digit0') {
+        e.preventDefault();
+        setZoom(1);
+      }
+    }
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
+
+  // 滑鼠滾輪與觸控板雙指縮放 (Ctrl/Cmd + Wheel)，以 non-passive 攔截瀏覽器整頁縮放
+  useEffect(() => {
+    const el = canvasScrollRef.current;
+    if (!el) return;
+
+    function handleWheel(e) {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      e.preventDefault();
+      const delta = e.deltaY < 0 ? 0.1 : -0.1;
+      setZoom((z) => Math.min(2.5, Math.max(0.5, Math.round((z + delta) * 100) / 100)));
+    }
+
+    el.addEventListener('wheel', handleWheel, { passive: false });
+    return () => el.removeEventListener('wheel', handleWheel);
+  }, []);
 
   const loadNotebooks = useCallback(async () => {
     try {
@@ -858,24 +901,37 @@ export default function NotebookWorkspace({ courses = [], initialNotebookId = nu
               {paperDarkMode ? '☀️ 淺色紙張' : '🌙 深色紙張'}
             </button>
 
-            <select
-              value={zoom}
-              onChange={(e) => setZoom(Number(e.target.value))}
-              style={{
-                padding: '0.28rem 0.45rem',
-                borderRadius: '6px',
-                border: '1px solid var(--border-color)',
-                backgroundColor: 'var(--bg-input)',
-                color: 'var(--text-main)',
-                fontSize: '0.75rem',
-              }}
-            >
-              <option value={0.75}>75%</option>
-              <option value={1}>100%</option>
-              <option value={1.25}>125%</option>
-              <option value={1.5}>150%</option>
-              <option value={2}>200%</option>
-            </select>
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.25rem' }}>
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => setZoom((z) => Math.max(0.5, Math.round((z - 0.15) * 100) / 100))}
+                disabled={zoom <= 0.5}
+                title="縮小畫布 (Ctrl + -)"
+                style={{ fontSize: '0.76rem', padding: '0.24rem 0.48rem' }}
+              >
+                －
+              </button>
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => setZoom(1)}
+                title="重設為 100% (Ctrl + 0)"
+                style={{ fontSize: '0.74rem', padding: '0.24rem 0.5rem', minWidth: '54px', fontWeight: 600 }}
+              >
+                {Math.round(zoom * 100)}%
+              </button>
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => setZoom((z) => Math.min(2.5, Math.round((z + 0.15) * 100) / 100))}
+                disabled={zoom >= 2.5}
+                title="放大畫布 (Ctrl + +)"
+                style={{ fontSize: '0.76rem', padding: '0.24rem 0.48rem' }}
+              >
+                ＋
+              </button>
+            </div>
 
             <span style={{
               fontSize: '0.72rem',
@@ -891,7 +947,10 @@ export default function NotebookWorkspace({ courses = [], initialNotebookId = nu
         </div>
 
         {/* 畫布捲動視區 */}
-        <div style={{ flex: 1, overflow: 'auto', padding: '1.5rem', display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+        <div
+          ref={canvasScrollRef}
+          style={{ flex: 1, overflow: 'auto', padding: '1.5rem', display: 'flex', flexDirection: 'column', alignItems: 'center' }}
+        >
           {!activePage ? (
             <div style={{ margin: 'auto', textAlign: 'center', color: 'var(--text-muted)', maxWidth: '420px' }}>
               <div style={{ fontSize: '2.5rem', marginBottom: '0.5rem' }}>✍️</div>
