@@ -917,6 +917,7 @@ export default function NotebookWorkspace({ courses = [], initialNotebookId = nu
               activeTool={activeTool}
               strokeColor={strokeColor}
               strokeWidth={strokeWidth}
+              eraserRadius={strokeWidth <= 1.8 ? 8 : strokeWidth <= 3.5 ? 16 : 28}
               zoom={zoom}
               onStrokesChange={(nextStrokes) => updateActivePageState((p) => ({ ...p, strokes_json: nextStrokes }))}
               onTextBlocksChange={(nextBlocks) => updateActivePageState((p) => ({ ...p, text_blocks_json: nextBlocks }))}

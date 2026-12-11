@@ -137,15 +137,97 @@ function drawStrokeOnCanvas(ctx, stroke, isDark) {
   ctx.restore();
 }
 
-function isPointNearStroke(pt, stroke, threshold = 14) {
-  const pts = stroke?.points || [];
-  const r2 = threshold * threshold;
-  for (let i = 0; i < pts.length; i++) {
-    const dx = pt.x - pts[i].x;
-    const dy = pt.y - pts[i].y;
-    if (dx * dx + dy * dy <= r2) return true;
+function sampleEraserPath(p1, p2, step = 2) {
+  const dx = p2.x - p1.x;
+  const dy = p2.y - p1.y;
+  const dist = Math.hypot(dx, dy);
+  if (dist < step) return [p2];
+  const count = Math.ceil(dist / step);
+  const samples = [];
+  for (let i = 0; i <= count; i++) {
+    const t = i / count;
+    samples.push({ x: p1.x + dx * t, y: p1.y + dy * t });
   }
-  return false;
+  return samples;
+}
+
+function splitStrokeByEraser(stroke, eraserSamples, radius) {
+  const pts = stroke?.points || [];
+  if (pts.length === 0) return { changed: false, result: [] };
+
+  const r2 = radius * radius;
+  const isHit = (x, y) => {
+    for (let j = 0; j < eraserSamples.length; j++) {
+      const dx = x - eraserSamples[j].x;
+      const dy = y - eraserSamples[j].y;
+      if (dx * dx + dy * dy <= r2) return true;
+    }
+    return false;
+  };
+
+  if (pts.length === 1) {
+    return isHit(pts[0].x, pts[0].y)
+      ? { changed: true, result: [] }
+      : { changed: false, result: [stroke] };
+  }
+
+  const segments = [];
+  let current = [];
+
+  for (let i = 0; i < pts.length; i++) {
+    const pt = pts[i];
+    if (isHit(pt.x, pt.y)) {
+      if (current.length >= 2) {
+        segments.push(current);
+      }
+      current = [];
+      continue;
+    }
+
+    if (current.length > 0) {
+      const prev = current[current.length - 1];
+      const midX = (prev.x + pt.x) / 2;
+      const midY = (prev.y + pt.y) / 2;
+      if (isHit(midX, midY)) {
+        if (current.length >= 2) {
+          segments.push(current);
+        }
+        current = [pt];
+        continue;
+      }
+    }
+
+    current.push(pt);
+  }
+
+  if (current.length >= 2) {
+    segments.push(current);
+  }
+
+  if (segments.length === 1 && segments[0].length === pts.length) {
+    return { changed: false, result: [stroke] };
+  }
+
+  const result = segments.map((segPts, idx) => ({
+    ...stroke,
+    id: `${stroke.id}_s${idx}_${Math.random().toString(36).slice(2, 5)}`,
+    points: segPts,
+  }));
+  return { changed: true, result };
+}
+
+function eraseStrokesAlongSegment(strokeList, p1, p2, radius) {
+  const samples = sampleEraserPath(p1, p2, 2);
+  let anyChanged = false;
+  const nextStrokes = [];
+  for (let i = 0; i < strokeList.length; i++) {
+    const { changed, result } = splitStrokeByEraser(strokeList[i], samples, radius);
+    if (changed) anyChanged = true;
+    for (let k = 0; k < result.length; k++) {
+      nextStrokes.push(result[k]);
+    }
+  }
+  return { nextStrokes, changed: anyChanged };
 }
 
 export default function GoodNotesCanvas({
@@ -161,6 +243,7 @@ export default function GoodNotesCanvas({
   activeTool = 'pen', // 'select' | 'pen' | 'highlighter' | 'eraser' | 'textbox'
   strokeColor = '#1e293b',
   strokeWidth = 2.5,
+  eraserRadius = null,
   zoom = 1,
   onStrokesChange,
   onTextBlocksChange,
@@ -169,9 +252,17 @@ export default function GoodNotesCanvas({
   const canvasRef = useRef(null);
   const bgCanvasRef = useRef(null);
   const currentStrokeRef = useRef(null);
+  const workingStrokesRef = useRef(strokes);
+  const eraseDirtyRef = useRef(false);
+  const lastEraserPtRef = useRef(null);
   const isDrawingRef = useRef(false);
   const [editingBlockId, setEditingBlockId] = useState(null);
+  const [eraserCursor, setEraserCursor] = useState({ x: 0, y: 0, visible: false });
   const blockDragRef = useRef(null);
+
+  const effectiveEraserRadius = eraserRadius ?? (
+    strokeWidth <= 1.8 ? 8 : strokeWidth <= 3.5 ? 16 : 28
+  );
 
   const bgExt = (backgroundDocExtension || '').toLowerCase();
   const bgMime = (backgroundDocMimeType || '').toLowerCase();
@@ -244,6 +335,7 @@ export default function GoodNotesCanvas({
   }, [paperDarkMode]);
 
   useEffect(() => {
+    workingStrokesRef.current = strokes;
     redrawCanvas(strokes);
   }, [strokes, redrawCanvas]);
 
@@ -256,6 +348,16 @@ export default function GoodNotesCanvas({
     };
   }
 
+  function updateEraserCursor(e, visible = true) {
+    if (activeTool !== 'eraser' || !canvasRef.current) return;
+    const rect = canvasRef.current.getBoundingClientRect();
+    setEraserCursor({
+      x: e.clientX - rect.left,
+      y: e.clientY - rect.top,
+      visible,
+    });
+  }
+
   function handleCanvasPointerDown(e) {
     if (activeTool === 'select' || activeTool === 'textbox') return;
     e.preventDefault();
@@ -264,9 +366,18 @@ export default function GoodNotesCanvas({
     isDrawingRef.current = true;
 
     if (activeTool === 'eraser') {
-      const remaining = strokes.filter((s) => !isPointNearStroke(pt, s, 16));
-      if (remaining.length !== strokes.length && onStrokesChange) {
-        onStrokesChange(remaining);
+      updateEraserCursor(e, true);
+      lastEraserPtRef.current = pt;
+      const { nextStrokes, changed } = eraseStrokesAlongSegment(
+        workingStrokesRef.current,
+        pt,
+        pt,
+        effectiveEraserRadius
+      );
+      if (changed) {
+        workingStrokesRef.current = nextStrokes;
+        eraseDirtyRef.current = true;
+        redrawCanvas(nextStrokes);
       }
       return;
     }
@@ -285,13 +396,25 @@ export default function GoodNotesCanvas({
   }
 
   function handleCanvasPointerMove(e) {
+    if (activeTool === 'eraser') {
+      updateEraserCursor(e, true);
+    }
     if (!isDrawingRef.current) return;
     const pt = getCanvasCoords(e);
 
     if (activeTool === 'eraser') {
-      const remaining = strokes.filter((s) => !isPointNearStroke(pt, s, 16));
-      if (remaining.length !== strokes.length && onStrokesChange) {
-        onStrokesChange(remaining);
+      const prevPt = lastEraserPtRef.current || pt;
+      lastEraserPtRef.current = pt;
+      const { nextStrokes, changed } = eraseStrokesAlongSegment(
+        workingStrokesRef.current,
+        prevPt,
+        pt,
+        effectiveEraserRadius
+      );
+      if (changed) {
+        workingStrokesRef.current = nextStrokes;
+        eraseDirtyRef.current = true;
+        redrawCanvas(nextStrokes);
       }
       return;
     }
@@ -305,7 +428,16 @@ export default function GoodNotesCanvas({
     if (!isDrawingRef.current) return;
     isDrawingRef.current = false;
 
-    if (activeTool !== 'eraser' && currentStrokeRef.current) {
+    if (activeTool === 'eraser') {
+      lastEraserPtRef.current = null;
+      if (eraseDirtyRef.current && onStrokesChange) {
+        eraseDirtyRef.current = false;
+        onStrokesChange(workingStrokesRef.current);
+      }
+      return;
+    }
+
+    if (currentStrokeRef.current) {
       const finished = currentStrokeRef.current;
       currentStrokeRef.current = null;
       if (onStrokesChange) {
@@ -552,6 +684,8 @@ export default function GoodNotesCanvas({
           ref={canvasRef}
           width={PAGE_WIDTH}
           height={PAGE_HEIGHT}
+          onPointerEnter={(e) => updateEraserCursor(e, true)}
+          onPointerLeave={() => setEraserCursor((prev) => ({ ...prev, visible: false }))}
           onPointerDown={handleCanvasPointerDown}
           onPointerMove={handleCanvasPointerMove}
           onPointerUp={handleCanvasPointerUp}
@@ -562,10 +696,31 @@ export default function GoodNotesCanvas({
             zIndex: 5,
             touchAction: 'none',
             pointerEvents: isCanvasActive ? 'auto' : 'none',
-            cursor: activeTool === 'eraser' ? 'cell' : (isCanvasActive ? 'crosshair' : 'default'),
+            cursor: activeTool === 'eraser' ? 'none' : (isCanvasActive ? 'crosshair' : 'default'),
           }}
         />
       </div>
+
+      {/* 跟隨橡皮擦指標的高對比動態圓框 */}
+      {activeTool === 'eraser' && eraserCursor.visible && (
+        <div
+          className="pointer-events-none rounded-full -translate-x-1/2 -translate-y-1/2 border-2 border-slate-700/80 ring-1 ring-white/90 bg-white/15"
+          style={{
+            position: 'absolute',
+            left: `${eraserCursor.x}px`,
+            top: `${eraserCursor.y}px`,
+            width: `${effectiveEraserRadius * 2 * zoom}px`,
+            height: `${effectiveEraserRadius * 2 * zoom}px`,
+            borderRadius: '9999px',
+            transform: 'translate(-50%, -50%)',
+            pointerEvents: 'none',
+            zIndex: 20,
+            border: '2px solid rgba(51, 65, 85, 0.85)',
+            boxShadow: 'inset 0 0 0 1.5px rgba(255, 255, 255, 0.92), 0 0 0 1px rgba(255, 255, 255, 0.65)',
+            backgroundColor: 'rgba(255, 255, 255, 0.15)',
+          }}
+        />
+      )}
     </div>
   );
 }
