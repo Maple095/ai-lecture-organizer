@@ -873,6 +873,8 @@ export default function NotebookWorkspace({ courses = [], initialNotebookId = nu
               <option value={0.75}>75%</option>
               <option value={1}>100%</option>
               <option value={1.25}>125%</option>
+              <option value={1.5}>150%</option>
+              <option value={2}>200%</option>
             </select>
 
             <span style={{

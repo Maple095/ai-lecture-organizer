@@ -263,6 +263,7 @@ export default function GoodNotesCanvas({
   const effectiveEraserRadius = eraserRadius ?? (
     strokeWidth <= 1.8 ? 8 : strokeWidth <= 3.5 ? 16 : 28
   );
+  const dprScale = zoom * Math.min(typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1, 2.5);
 
   const bgExt = (backgroundDocExtension || '').toLowerCase();
   const bgMime = (backgroundDocMimeType || '').toLowerCase();
@@ -273,13 +274,13 @@ export default function GoodNotesCanvas({
     Boolean(backgroundDocId) && (['.png', '.jpg', '.jpeg', '.webp'].includes(bgExt) || bgMime.startsWith('image/'))
   );
 
-  // 渲染背景講義 PDF 頁面至底層 Canvas
+  // 渲染背景講義 PDF 頁面至高 DPI 離屏 Canvas，完成後再置換畫面（防縮放閃爍）
   useEffect(() => {
     if (!isBgPdf || !backgroundDocId || !bgCanvasRef.current) return;
     let cancelled = false;
     let renderTask = null;
 
-    async function renderBgPdf() {
+    const debounceTimer = setTimeout(async () => {
       try {
         const url = getDocumentActionUrl(backgroundDocId, 'preview');
         const pdfDoc = await getCachedBgPdf(url);
@@ -290,30 +291,42 @@ export default function GoodNotesCanvas({
         if (cancelled || !bgCanvasRef.current) return;
 
         const unscaled = page.getViewport({ scale: 1 });
-        const scale = Math.min(PAGE_WIDTH / unscaled.width, PAGE_HEIGHT / unscaled.height);
-        const viewport = page.getViewport({ scale });
+        const baseScale = Math.min(PAGE_WIDTH / unscaled.width, PAGE_HEIGHT / unscaled.height);
+        const renderScale = baseScale * dprScale;
+        const viewport = page.getViewport({ scale: renderScale });
 
-        const canvas = bgCanvasRef.current;
-        const ctx = canvas.getContext('2d');
-        ctx.clearRect(0, 0, PAGE_WIDTH, PAGE_HEIGHT);
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, PAGE_WIDTH, PAGE_HEIGHT);
+        const targetW = Math.max(1, Math.round(PAGE_WIDTH * dprScale));
+        const targetH = Math.max(1, Math.round(PAGE_HEIGHT * dprScale));
+        const offscreen = document.createElement('canvas');
+        offscreen.width = targetW;
+        offscreen.height = targetH;
+        const offCtx = offscreen.getContext('2d');
+        offCtx.fillStyle = '#ffffff';
+        offCtx.fillRect(0, 0, targetW, targetH);
 
-        const offsetX = Math.max(0, (PAGE_WIDTH - viewport.width) / 2);
-        const offsetY = Math.max(0, (PAGE_HEIGHT - viewport.height) / 2);
-        ctx.save();
-        ctx.translate(offsetX, offsetY);
-        renderTask = page.render({ canvasContext: ctx, viewport });
+        const offsetX = Math.max(0, (targetW - viewport.width) / 2);
+        const offsetY = Math.max(0, (targetH - viewport.height) / 2);
+        offCtx.save();
+        offCtx.translate(offsetX, offsetY);
+        renderTask = page.render({ canvasContext: offCtx, viewport });
         await renderTask.promise;
-        ctx.restore();
+        offCtx.restore();
+
+        if (cancelled || !bgCanvasRef.current) return;
+        const visibleCanvas = bgCanvasRef.current;
+        visibleCanvas.width = targetW;
+        visibleCanvas.height = targetH;
+        const visibleCtx = visibleCanvas.getContext('2d');
+        visibleCtx.clearRect(0, 0, targetW, targetH);
+        visibleCtx.drawImage(offscreen, 0, 0);
       } catch {
         // ignore background render error
       }
-    }
+    }, 150);
 
-    renderBgPdf();
     return () => {
       cancelled = true;
+      clearTimeout(debounceTimer);
       if (renderTask && typeof renderTask.cancel === 'function') {
         try {
           renderTask.cancel();
@@ -322,17 +335,25 @@ export default function GoodNotesCanvas({
         }
       }
     };
-  }, [isBgPdf, backgroundDocId, backgroundPageNumber]);
+  }, [isBgPdf, backgroundDocId, backgroundPageNumber, dprScale]);
 
   const redrawCanvas = useCallback((strokeList) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
+    const targetW = Math.max(1, Math.round(PAGE_WIDTH * dprScale));
+    const targetH = Math.max(1, Math.round(PAGE_HEIGHT * dprScale));
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
     const ctx = canvas.getContext('2d');
-    ctx.clearRect(0, 0, PAGE_WIDTH, PAGE_HEIGHT);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, targetW, targetH);
+    ctx.setTransform(dprScale, 0, 0, dprScale, 0, 0);
     for (const s of strokeList) {
       drawStrokeOnCanvas(ctx, s, paperDarkMode);
     }
-  }, [paperDarkMode]);
+  }, [paperDarkMode, dprScale]);
 
   useEffect(() => {
     workingStrokesRef.current = strokes;
@@ -530,9 +551,7 @@ export default function GoodNotesCanvas({
         {isBgPdf && (
           <canvas
             ref={bgCanvasRef}
-            width={PAGE_WIDTH}
-            height={PAGE_HEIGHT}
-            style={{ position: 'absolute', inset: 0, zIndex: 0, pointerEvents: 'none' }}
+            style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', zIndex: 0, pointerEvents: 'none' }}
           />
         )}
         {!isBgPdf && isBgImage && backgroundDocId && (
@@ -682,8 +701,6 @@ export default function GoodNotesCanvas({
         {/* 上層 2：HTML5 Canvas 向量手寫層 */}
         <canvas
           ref={canvasRef}
-          width={PAGE_WIDTH}
-          height={PAGE_HEIGHT}
           onPointerEnter={(e) => updateEraserCursor(e, true)}
           onPointerLeave={() => setEraserCursor((prev) => ({ ...prev, visible: false }))}
           onPointerDown={handleCanvasPointerDown}
@@ -693,6 +710,8 @@ export default function GoodNotesCanvas({
           style={{
             position: 'absolute',
             inset: 0,
+            width: '100%',
+            height: '100%',
             zIndex: 5,
             touchAction: 'none',
             pointerEvents: isCanvasActive ? 'auto' : 'none',
