@@ -238,8 +238,14 @@ export default function ConceptGraphView({ courses = [] }) {
 
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
+  const viewRef = useRef({ zoom: 1, pan: { x: 0, y: 0 } });
   const dragStateRef = useRef(null);
   const svgRef = useRef(null);
+  const containerRef = useRef(null);
+
+  useEffect(() => {
+    viewRef.current = { zoom, pan };
+  }, [zoom, pan]);
 
   const cardSizes = useMemo(() => {
     const map = {};
@@ -421,11 +427,37 @@ export default function ConceptGraphView({ courses = [] }) {
     dragStateRef.current = null;
   }
 
-  function handleWheel(e) {
-    e.preventDefault();
-    const factor = e.deltaY < 0 ? 1.1 : 0.9;
-    setZoom((prev) => Math.min(2.4, Math.max(0.35, Number((prev * factor).toFixed(3)))));
-  }
+  // 以原生 non-passive 事件攔截滾輪，避免縮放圖譜時連帶捲動外層瀏覽器視窗
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+
+    const handleWheel = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+
+      const { zoom: prevZoom, pan: prevPan } = viewRef.current;
+      const factor = e.deltaY < 0 ? 1.1 : 0.9;
+      const nextZoom = Math.min(2.4, Math.max(0.35, Number((prevZoom * factor).toFixed(3))));
+      if (nextZoom === prevZoom) return;
+
+      const rect = el.getBoundingClientRect();
+      const svgX = ((e.clientX - rect.left) / Math.max(1, rect.width)) * VIEWBOX_W;
+      const svgY = ((e.clientY - rect.top) / Math.max(1, rect.height)) * VIEWBOX_H;
+      const scaleRatio = nextZoom / prevZoom;
+      const nextPan = {
+        x: svgX - (svgX - prevPan.x) * scaleRatio,
+        y: svgY - (svgY - prevPan.y) * scaleRatio,
+      };
+
+      viewRef.current = { zoom: nextZoom, pan: nextPan };
+      setZoom(nextZoom);
+      setPan(nextPan);
+    };
+
+    el.addEventListener('wheel', handleWheel, { passive: false });
+    return () => el.removeEventListener('wheel', handleWheel);
+  }, []);
 
   const relatedLinks = useMemo(() => {
     if (!selectedNode) return [];
@@ -536,11 +568,19 @@ export default function ConceptGraphView({ courses = [] }) {
 
         {/* SVG 互動式畫布 */}
         <div
-          style={{ flex: 1, position: 'relative', overflow: 'hidden', cursor: 'grab', userSelect: 'none' }}
+          ref={containerRef}
+          style={{
+            flex: 1,
+            position: 'relative',
+            overflow: 'hidden',
+            cursor: 'grab',
+            userSelect: 'none',
+            touchAction: 'none',
+            overscrollBehavior: 'contain',
+          }}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
           onPointerLeave={handlePointerUp}
-          onWheel={handleWheel}
         >
           {loading ? (
             <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)' }}>
