@@ -5,7 +5,7 @@ import InteractiveFlashcard from './InteractiveFlashcard';
 import RightPreviewDrawer from './RightPreviewDrawer';
 import { ImportToNotebookModal } from './NotebookWorkspace';
 import { readStoredAiSettings } from './AiSettingsModal';
-import { apiFetch } from '../utils/api';
+import { apiFetch, safeParseJsonResponse } from '../utils/api';
 import { exportElementToPdfBlob } from '../utils/notePdfGenerator';
 
 export default function StudyToolsPanel({ courses = [], onDocumentsChanged, onOpenNotebook }) {
@@ -124,9 +124,9 @@ export default function StudyToolsPanel({ courses = [], onDocumentsChanged, onOp
           method: 'POST',
           body: formData,
         });
-        const uploadJson = await uploadRes.json();
+        const uploadJson = await safeParseJsonResponse(uploadRes);
 
-        if (!uploadRes.ok || !uploadJson.success || !uploadJson.data?.id) {
+        if (!uploadJson.success || !uploadJson.data?.id) {
           throw new Error(uploadJson?.error?.message || uploadJson?.message || '生成的 PDF 上傳至講義庫失敗');
         }
 
@@ -135,8 +135,8 @@ export default function StudyToolsPanel({ courses = [], onDocumentsChanged, onOp
         // 立即刷新本地與全站講義列表
         try {
           const refreshRes = await apiFetch('/api/documents?page=1&limit=100');
-          const refreshJson = await refreshRes.json();
-          if (refreshRes.ok && refreshJson.success) {
+          const refreshJson = await safeParseJsonResponse(refreshRes);
+          if (refreshJson.success) {
             setDocuments(refreshJson.data?.items || []);
           }
         } catch {
@@ -153,8 +153,8 @@ export default function StudyToolsPanel({ courses = [], onDocumentsChanged, onOp
             paperTemplate: 'blank',
           }),
         });
-        const nbJson = await nbRes.json();
-        if (!nbRes.ok || !nbJson.success || !nbJson.data?.id) {
+        const nbJson = await safeParseJsonResponse(nbRes);
+        if (!nbJson.success || !nbJson.data?.id) {
           throw new Error(nbJson?.error?.message || nbJson?.message || '建立手寫筆記本失敗');
         }
 
@@ -168,8 +168,8 @@ export default function StudyToolsPanel({ courses = [], onDocumentsChanged, onOp
             insertMode: 'pages',
           }),
         });
-        const importJson = await importRes.json();
-        if (!importRes.ok || !importJson.success) {
+        const importJson = await safeParseJsonResponse(importRes);
+        if (!importJson.success) {
           throw new Error(importJson?.error?.message || importJson?.message || '匯入手寫筆記本分頁失敗');
         }
 

@@ -39,6 +39,29 @@ export async function apiFetch(url, options = {}) {
 }
 
 /**
+ * 安全解析 Fetch 回應：先讀取純文字再解析 JSON，避免空回應或非 JSON 錯誤頁導致 Unexpected end of JSON input
+ */
+export async function safeParseJsonResponse(res) {
+  const rawText = await res.text();
+  let data = {};
+  if (rawText) {
+    try {
+      data = JSON.parse(rawText);
+    } catch {
+      throw new Error(`伺服器回傳非 JSON 格式 (HTTP ${res.status})`);
+    }
+  }
+  if (!res.ok) {
+    const errMsg =
+      (typeof data.error === 'string' ? data.error : data.error?.message) ||
+      data.message ||
+      `請求失敗 (HTTP ${res.status})`;
+    throw new Error(errMsg);
+  }
+  return data;
+}
+
+/**
  * 產生包含授權憑證的檔案預覽或下載 URL
  */
 export function getDocumentActionUrl(documentId, action = 'preview', hash = '') {

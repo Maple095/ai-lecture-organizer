@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { apiFetch } from '../utils/api';
+import { apiFetch, safeParseJsonResponse } from '../utils/api';
 import { readStoredAiSettings } from './AiSettingsModal';
 import { exportElementToPdfBlob } from '../utils/notePdfGenerator';
 import MarkdownRenderer from './MarkdownRenderer';
@@ -378,8 +378,8 @@ export default function CheatSheetView({
         method: 'POST',
         body: formData,
       });
-      const uploadData = await uploadRes.json();
-      if (!uploadRes.ok || !uploadData?.success) {
+      const uploadData = await safeParseJsonResponse(uploadRes);
+      if (!uploadData?.success) {
         throw new Error(uploadData?.message || '上傳大抄 PDF 失敗');
       }
       const docId = uploadData.data?.document?.id || uploadData.data?.id;
@@ -395,8 +395,8 @@ export default function CheatSheetView({
           paperTemplate: 'blank',
         }),
       });
-      const nbData = await nbRes.json();
-      if (!nbRes.ok || !nbData?.success) {
+      const nbData = await safeParseJsonResponse(nbRes);
+      if (!nbData?.success) {
         throw new Error(nbData?.message || '建立筆記本失敗');
       }
       const notebookId = nbData.data?.id;
@@ -411,8 +411,8 @@ export default function CheatSheetView({
           insertMode: 'pages',
         }),
       });
-      const importData = await importRes.json();
-      if (!importRes.ok || !importData?.success) {
+      const importData = await safeParseJsonResponse(importRes);
+      if (!importData?.success) {
         throw new Error(importData?.message || '匯入筆記本分頁失敗');
       }
 

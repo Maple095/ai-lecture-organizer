@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { apiFetch } from '../utils/api';
+import { apiFetch, safeParseJsonResponse } from '../utils/api';
 import { exportElementToPdfBlob } from '../utils/notePdfGenerator';
 import MarkdownRenderer from './MarkdownRenderer';
 import GoodNotesCanvas from './GoodNotesCanvas';
@@ -50,8 +50,8 @@ export function ImportToNotebookModal({ isOpen, onClose, contentToImport = '', c
       try {
         setLoading(true);
         const res = await apiFetch('/api/notebooks');
-        const json = await res.json();
-        if (res.ok && json.success) {
+        const json = await safeParseJsonResponse(res);
+        if (json.success) {
           const items = json.data?.items || [];
           setNotebooks(items);
           setSelectedNotebookId(items[0]?.id || '__new__');
@@ -87,8 +87,8 @@ export function ImportToNotebookModal({ isOpen, onClose, contentToImport = '', c
             paperTemplate: 'blank',
           }),
         });
-        const createJson = await createRes.json();
-        if (!createRes.ok || !createJson.success) {
+        const createJson = await safeParseJsonResponse(createRes);
+        if (!createJson.success) {
           throw new Error(createJson.error?.message || '建立筆記本失敗');
         }
         targetNotebookId = createJson.data.id;
@@ -114,8 +114,8 @@ export function ImportToNotebookModal({ isOpen, onClose, contentToImport = '', c
         method: 'POST',
         body: formData,
       });
-      const uploadJson = await uploadRes.json();
-      if (!uploadRes.ok || !uploadJson.success || !uploadJson.data?.id) {
+      const uploadJson = await safeParseJsonResponse(uploadRes);
+      if (!uploadJson.success || !uploadJson.data?.id) {
         throw new Error(uploadJson?.error?.message || '上傳筆記 PDF 至講義庫失敗');
       }
 
@@ -129,8 +129,8 @@ export function ImportToNotebookModal({ isOpen, onClose, contentToImport = '', c
           insertMode: 'pages',
         }),
       });
-      const importJson = await importRes.json();
-      if (!importRes.ok || !importJson.success) {
+      const importJson = await safeParseJsonResponse(importRes);
+      if (!importJson.success) {
         throw new Error(importJson.error?.message || '匯入多頁筆記至手寫筆記本失敗');
       }
 
