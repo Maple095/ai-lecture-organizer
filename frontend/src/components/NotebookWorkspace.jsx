@@ -134,7 +134,7 @@ export function ImportToNotebookModal({ isOpen, onClose, contentToImport = '', c
         throw new Error(importJson.error?.message || '匯入多頁筆記至手寫筆記本失敗');
       }
 
-      if (onImported) onImported(targetNotebookId, importJson.data?.pages?.[0]?.id);
+      if (onImported) onImported(targetNotebookId, importJson.data?.createdPages?.[0]?.id || importJson.data?.pages?.[0]?.id);
       onClose();
     } catch (err) {
       setError(err.message);
@@ -293,6 +293,13 @@ export default function NotebookWorkspace({ courses = [], initialNotebookId = nu
   const [redoStack, setRedoStack] = useState([]);
   const saveTimerRef = useRef(null);
   const canvasScrollRef = useRef(null);
+  const pageItemRefs = useRef({});
+
+  useEffect(() => {
+    if (activePageId && pageItemRefs.current[activePageId]) {
+      pageItemRefs.current[activePageId].scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+  }, [activePageId, pages]);
 
   // 鍵盤快捷鍵縮放 (Ctrl/Cmd + =/+/-/0)，焦點在輸入框或文字編輯時放行
   useEffect(() => {
@@ -748,6 +755,10 @@ export default function NotebookWorkspace({ courses = [], initialNotebookId = nu
                 return (
                   <div
                     key={p.id}
+                    ref={(el) => {
+                      if (el) pageItemRefs.current[p.id] = el;
+                      else delete pageItemRefs.current[p.id];
+                    }}
                     onClick={() => {
                       setActivePageId(p.id);
                       setUndoStack([]);

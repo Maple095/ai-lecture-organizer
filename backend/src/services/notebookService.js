@@ -402,15 +402,53 @@ export async function importDocumentToNotebook({
     };
   }
 
-  // insertMode === 'pages': 逐頁建立綁定背景講義的新分頁
-  const maxRes = await query(
-    'SELECT COALESCE(MAX(page_order), 0)::int AS max_order FROM notebook_pages WHERE notebook_id = $1;',
+  // insertMode === 'pages': 若筆記本目前僅有 1 張未使用的空白首頁，直接覆蓋該頁以免殘留空白頁
+  const existingPagesRes = await query(
+    `SELECT id, page_order, strokes_json, text_blocks_json, background_doc_id, background_image_url
+     FROM notebook_pages
+     WHERE notebook_id = $1
+     ORDER BY page_order ASC;`,
     [notebookId]
   );
-  let nextOrder = (maxRes.rows[0]?.max_order || 0) + 1;
-  const createdPages = [];
 
-  for (const pNum of normalizedPages) {
+  const createdPages = [];
+  let startIndex = 0;
+
+  if (existingPagesRes.rowCount === 1 && existingPagesRes.rows?.[0]) {
+    const first = existingPagesRes.rows[0];
+    const hasStrokes = Array.isArray(first.strokes_json) && first.strokes_json.length > 0;
+    const hasBlocks = Array.isArray(first.text_blocks_json) && first.text_blocks_json.length > 0;
+    const isUnusedBlank = !first.background_doc_id && !first.background_image_url && !hasStrokes && !hasBlocks;
+
+    if (isUnusedBlank && normalizedPages.length > 0) {
+      const updateFirstRes = await query(
+        `UPDATE notebook_pages
+         SET paper_template = 'blank',
+             background_doc_id = $1,
+             background_page_number = $2,
+             background_image_url = $3,
+             updated_at = NOW()
+         WHERE id = $4
+         RETURNING id, notebook_id, page_order, paper_template, strokes_json, text_blocks_json,
+                   background_doc_id, background_page_number, background_image_url, updated_at;`,
+        [doc.id, normalizedPages[0], imageUrl, first.id]
+      );
+      createdPages.push({
+        ...updateFirstRes.rows[0],
+        background_doc_filename: doc.original_filename,
+        background_doc_extension: doc.file_extension,
+        background_doc_mime_type: doc.mime_type,
+      });
+      startIndex = 1;
+    }
+  }
+
+  let nextOrder = existingPagesRes.rowCount > 0
+    ? Math.max(...existingPagesRes.rows.map((r) => Number(r.page_order) || 0)) + 1
+    : 1;
+
+  for (let i = startIndex; i < normalizedPages.length; i += 1) {
+    const pNum = normalizedPages[i];
     const newPageId = uuidv4();
     const insertRes = await query(
       `INSERT INTO notebook_pages (
