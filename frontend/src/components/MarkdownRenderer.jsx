@@ -115,7 +115,7 @@ export function preprocessMarkdownMath(content) {
     .join('');
 }
 
-function transformChildrenWithCitations(children, handleCitationPress, sources) {
+function transformChildrenWithCitations(children, handleCitationPress, sources, printMode = false) {
   if (typeof children === 'string') {
     const parts = children.split(/(\[(?:來源\s*)?\d+\])/g);
     if (parts.length === 1) return children;
@@ -123,6 +123,13 @@ function transformChildrenWithCitations(children, handleCitationPress, sources) 
       const m = part.match(/^\[(?:來源\s*)?(\d+)\]$/);
       if (!m) return part;
       const num = Number(m[1]);
+      if (printMode) {
+        return (
+          <sup key={`cite-${num}-${idx}`} className="pdf-citation-sup">
+            [{num}]
+          </sup>
+        );
+      }
       const matchedSource = Array.isArray(sources)
         ? (sources.find((s) => Number(s.citationIndex) === num) || sources[num - 1] || null)
         : null;
@@ -163,20 +170,20 @@ function transformChildrenWithCitations(children, handleCitationPress, sources) 
   if (Array.isArray(children)) {
     return children.map((child, idx) => (
       <React.Fragment key={idx}>
-        {transformChildrenWithCitations(child, handleCitationPress, sources)}
+        {transformChildrenWithCitations(child, handleCitationPress, sources, printMode)}
       </React.Fragment>
     ));
   }
 
   if (React.isValidElement(children)) {
     const tagName = children.type;
-    if (tagName === 'code' || tagName === 'pre' || tagName === 'button' || tagName === 'a') {
+    if (tagName === 'code' || tagName === 'pre' || tagName === 'button' || tagName === 'a' || tagName === 'sup') {
       return children;
     }
     if (children.props && children.props.children !== undefined) {
       return React.cloneElement(children, {
         ...children.props,
-        children: transformChildrenWithCitations(children.props.children, handleCitationPress, sources),
+        children: transformChildrenWithCitations(children.props.children, handleCitationPress, sources, printMode),
       });
     }
   }
@@ -190,6 +197,7 @@ export default function MarkdownRenderer({
   onCitationClick,
   onTimestampClick,
   inline = false,
+  printMode = false,
 }) {
   if (!content) return null;
 
@@ -205,7 +213,7 @@ export default function MarkdownRenderer({
   }
 
   const wrapWithCitations = (Tag) => ({ children, node: _node, ...props }) => (
-    <Tag {...props}>{transformChildrenWithCitations(children, handleCitationPress, sources)}</Tag>
+    <Tag {...props}>{transformChildrenWithCitations(children, handleCitationPress, sources, printMode)}</Tag>
   );
 
   const Wrapper = inline ? 'span' : 'div';

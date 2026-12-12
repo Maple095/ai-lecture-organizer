@@ -359,3 +359,120 @@ button.secondary:hover:not(:disabled) {
   border: 1px solid var(--border-color);
   border-radius: 8px;
 }
+
+/* ============================================================================
+   PDF 匯出專用白底列印樣式 (Print-Safe Light Theme Override)
+   徹底隔絕深色主題變數，避免表格黑底黑字與跨頁斷裂
+   ============================================================================ */
+.pdf-export-sheet {
+  --bg-color: #ffffff;
+  --bg-surface: #ffffff;
+  --surface-color: #ffffff;
+  --surface-muted: #f8fafc;
+  --text-main: #1e293b;
+  --text-muted: #64748b;
+  --border-color: #cbd5e1;
+  --code-bg: #f1f5f9;
+  --primary: #3730a3;
+  --primary-light: #eef2ff;
+  --primary-border: #c7d2fe;
+  background-color: #ffffff !important;
+  color: #1e293b !important;
+}
+
+.pdf-export-sheet .markdown-body {
+  color: #1e293b !important;
+  background-color: #ffffff !important;
+  font-size: 13.5px !important;
+  line-height: 1.6 !important;
+}
+
+.pdf-export-sheet .markdown-body h1,
+.pdf-export-sheet .markdown-body h2,
+.pdf-export-sheet .markdown-body h3,
+.pdf-export-sheet .markdown-body h4 {
+  color: #0f172a !important;
+  margin-top: 14px !important;
+  margin-bottom: 6px !important;
+  break-inside: avoid;
+  page-break-inside: avoid;
+  break-after: avoid;
+  page-break-after: avoid;
+}
+
+.pdf-export-sheet .markdown-body p,
+.pdf-export-sheet .markdown-body li {
+  color: #1e293b !important;
+  margin-bottom: 6px !important;
+}
+
+.pdf-export-sheet .markdown-body table {
+  width: 100% !important;
+  border-collapse: collapse !important;
+  margin: 10px 0 !important;
+  background-color: #ffffff !important;
+}
+
+.pdf-export-sheet .markdown-body thead th {
+  background-color: #eef2ff !important;
+  color: #1e1b4b !important;
+  border: 1px solid #cbd5e1 !important;
+  font-weight: 700 !important;
+  padding: 6px 8px !important;
+}
+
+.pdf-export-sheet .markdown-body tbody tr {
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.pdf-export-sheet .markdown-body tbody tr:nth-child(odd),
+.pdf-export-sheet .markdown-body tbody tr:nth-child(odd) td {
+  background-color: #ffffff !important;
+}
+
+.pdf-export-sheet .markdown-body tbody tr:nth-child(even),
+.pdf-export-sheet .markdown-body tbody tr:nth-child(even) td {
+  background-color: #f8fafc !important;
+}
+
+.pdf-export-sheet .markdown-body tbody td {
+  color: #1e293b !important;
+  border: 1px solid #e2e8f0 !important;
+  padding: 6px 8px !important;
+}
+
+.pdf-export-sheet .markdown-body pre,
+.pdf-export-sheet .markdown-body code {
+  background-color: #f1f5f9 !important;
+  color: #0f172a !important;
+  border-color: #cbd5e1 !important;
+}
+
+.pdf-export-sheet .markdown-body blockquote {
+  background-color: #f8fafc !important;
+  color: #334155 !important;
+  border-left: 3px solid #6366f1 !important;
+  padding: 6px 10px !important;
+  margin: 8px 0 !important;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.pdf-export-sheet .markdown-body .katex-display {
+  background-color: #f8fafc !important;
+  border-color: #cbd5e1 !important;
+}
+
+.pdf-export-sheet .katex,
+.pdf-export-sheet .katex * {
+  color: #0f172a !important;
+}
+
+.pdf-citation-sup {
+  color: #64748b !important;
+  font-size: 0.72em;
+  font-weight: 600;
+  margin-left: 1px;
+  margin-right: 2px;
+}

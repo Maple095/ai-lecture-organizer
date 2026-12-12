@@ -585,28 +585,29 @@ export default function StudyToolsPanel({ courses = [], onDocumentsChanged, onOp
       {pdfDraftNote && (
         <div
           ref={pdfPrintRef}
+          className="pdf-export-sheet"
           style={{
             position: 'fixed',
             left: '-9999px',
             top: 0,
             width: '794px',
             backgroundColor: '#ffffff',
-            color: '#0f172a',
-            padding: '44px 52px',
+            color: '#1e293b',
+            padding: '32px 44px',
             fontFamily: 'system-ui, -apple-system, "Noto Sans TC", sans-serif',
-            lineHeight: 1.7,
+            lineHeight: 1.6,
             zIndex: -1,
           }}
         >
-          <div style={{ borderBottom: '2px solid #2563eb', paddingBottom: '12px', marginBottom: '20px' }}>
-            <div style={{ fontSize: '20px', fontWeight: 700, color: '#1e293b' }}>
+          <div style={{ borderBottom: '2px solid #3730a3', paddingBottom: '10px', marginBottom: '14px' }}>
+            <div style={{ fontSize: '19px', fontWeight: 700, color: '#0f172a' }}>
               {pdfDraftNote.title}
             </div>
-            <div style={{ fontSize: '12px', color: '#64748b', marginTop: '4px' }}>
+            <div style={{ fontSize: '11.5px', color: '#64748b', marginTop: '3px' }}>
               生成日期：{new Date().toLocaleDateString('zh-TW')} · 範圍：{currentScopeLabel}
             </div>
           </div>
-          <MarkdownRenderer content={pdfDraftNote.content} />
+          <MarkdownRenderer content={pdfDraftNote.content} printMode />
         </div>
       )}
     </div>
