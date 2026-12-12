@@ -8,7 +8,7 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 // 快取已載入的 PDF 文件實例 Promise，避免同一份講義多個頁面重複下載
 const pdfDocumentCache = new Map();
 
-function getCachedPdfDocument(url) {
+export function getCachedPdfDocument(url) {
   if (!pdfDocumentCache.has(url)) {
     const loadingTask = pdfjsLib.getDocument({
       url,

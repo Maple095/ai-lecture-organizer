@@ -292,11 +292,31 @@ export default function CheatSheetView({
 
   const handleOpenSourcePreview = (item) => {
     if (!item?.documentId) return;
+    const matchedDoc = documents.find((d) => d.id === item.documentId);
+    const citedPagesMap = new Map();
+    if (cheatSheet?.sections) {
+      for (const sec of cheatSheet.sections) {
+        for (const it of sec.items || []) {
+          if (it.documentId === item.documentId && it.pageNumber) {
+            const p = Number(it.pageNumber);
+            if (!citedPagesMap.has(p)) {
+              citedPagesMap.set(p, { pageNumber: p, snippet: it.content || '' });
+            }
+          }
+        }
+      }
+    }
+    const citedPages = Array.from(citedPagesMap.values()).sort((a, b) => a.pageNumber - b.pageNumber);
+
     const nextPreview = {
       documentId: item.documentId,
-      title: item.documentTitle || '講義預覽',
+      filename: item.documentTitle || matchedDoc?.original_filename || '講義預覽',
+      title: item.documentTitle || matchedDoc?.original_filename || '講義預覽',
+      fileExtension: matchedDoc?.file_extension || '',
+      mimeType: matchedDoc?.mime_type || '',
       pageNumber: Number(item.pageNumber) || 1,
       snippet: item.content || '',
+      citedPages,
     };
     if (onOpenPreview) {
       onOpenPreview(nextPreview);

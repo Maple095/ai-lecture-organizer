@@ -503,9 +503,22 @@ export default function AiChatPanel({
     }).catch(() => {});
   }
 
-  function openCitationInDrawer(citation, highlightQuery = '') {
+  function openCitationInDrawer(citation, highlightQuery = '', allMessageCitations = []) {
     if (!citation) return;
     const matchedDoc = documents.find((d) => d.id === citation.documentId);
+    const citedPagesMap = new Map();
+    if (Array.isArray(allMessageCitations)) {
+      for (const c of allMessageCitations) {
+        if (c?.documentId === citation.documentId && c?.pageNumber) {
+          const p = Number(c.pageNumber);
+          if (!citedPagesMap.has(p)) {
+            citedPagesMap.set(p, { pageNumber: p, snippet: c.snippet || '' });
+          }
+        }
+      }
+    }
+    const citedPages = Array.from(citedPagesMap.values()).sort((a, b) => a.pageNumber - b.pageNumber);
+
     setPreviewState({
       documentId: citation.documentId,
       filename: citation.filename,
@@ -516,6 +529,7 @@ export default function AiChatPanel({
       mimeType: matchedDoc?.mime_type,
       startSeconds: citation.sourceLocation?.startSeconds ?? 0,
       highlightQuery,
+      citedPages,
     });
   }
 
@@ -577,7 +591,7 @@ export default function AiChatPanel({
   function handleInlineCitationClick(msgCitations, citationNumber, highlightQuery = '') {
     if (!Array.isArray(msgCitations) || msgCitations.length === 0) return;
     const found = msgCitations.find((c) => c.citationIndex === citationNumber) || msgCitations[citationNumber - 1];
-    if (found) openCitationInDrawer(found, highlightQuery);
+    if (found) openCitationInDrawer(found, highlightQuery, msgCitations);
   }
 
   return (
@@ -1031,7 +1045,7 @@ export default function AiChatPanel({
                                 <button
                                   key={cIdx}
                                   type="button"
-                                  onClick={() => openCitationInDrawer(c, relatedUserQuestion)}
+                                  onClick={() => openCitationInDrawer(c, relatedUserQuestion, msg.citations)}
                                   style={{
                                     display: 'flex',
                                     flexDirection: 'column',

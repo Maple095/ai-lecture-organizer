@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import * as pdfjsLib from 'pdfjs-dist';
 import { apiFetch, getDocumentActionUrl, isVideoDocument } from '../utils/api';
 import { readStoredAiSettings } from './AiSettingsModal';
-import PageThumbnailPreview from './PageThumbnailPreview';
+import PageThumbnailPreview, { getCachedPdfDocument } from './PageThumbnailPreview';
 
 export function formatSecondsToTimestamp(sec) {
   const total = Math.max(0, Math.floor(Number(sec) || 0));
@@ -98,25 +99,48 @@ export default function RightPreviewDrawer({ previewState, onClose }) {
   const [predictions, setPredictions] = useState([]);
   const [predicting, setPredicting] = useState(false);
   const [predictError, setPredictError] = useState('');
-  const [showRawSnippet, setShowRawSnippet] = useState(false);
   const [heatmapFilter, setHeatmapFilter] = useState('all'); // 'all' | 'hits'
   const [expandedPageText, setExpandedPageText] = useState({});
   const [overridePageNum, setOverridePageNum] = useState(null);
+  const [overrideSnippet, setOverrideSnippet] = useState(null);
+  const [pdfZoom, setPdfZoom] = useState(1);
+  const [pdfPageState, setPdfPageState] = useState({ status: 'idle', error: '', isScanned: false, width: 0, height: 0, highlights: [] });
+  const [nonPdfText, setNonPdfText] = useState({ loading: false, text: '' });
   const videoRef = useRef(null);
+  const pdfCanvasRef = useRef(null);
+  const pdfScrollRef = useRef(null);
+  const firstHighlightRef = useRef(null);
 
   const documentId = previewState?.documentId;
-  const filename = previewState?.filename;
+  const filename = previewState?.filename || previewState?.title;
   const fileExtension = previewState?.fileExtension;
   const pageNumber = previewState?.pageNumber;
-  const snippet = previewState?.snippet;
+  const snippet = overrideSnippet ?? previewState?.snippet;
   const sourceLocation = previewState?.sourceLocation;
   const requestedStart = previewState?.startSeconds ?? sourceLocation?.startSeconds ?? 0;
   const seekToken = previewState?.seekToken ?? 0;
+  const citedPages = useMemo(() => {
+    const raw = Array.isArray(previewState?.citedPages) ? previewState.citedPages : [];
+    const map = new Map();
+    for (const entry of raw) {
+      if (typeof entry === 'number') {
+        if (!map.has(entry)) map.set(entry, { pageNumber: entry, snippet: '' });
+      } else if (entry && entry.pageNumber) {
+        const p = Number(entry.pageNumber);
+        if (!map.has(p)) map.set(p, { pageNumber: p, snippet: entry.snippet || '' });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => a.pageNumber - b.pageNumber);
+  }, [previewState?.citedPages]);
 
+  const ext = (fileExtension || '').toLowerCase();
+  const mime = (previewState?.mimeType || '').toLowerCase();
   const isVideo = isVideoDocument({
     file_extension: fileExtension,
     mime_type: previewState?.mimeType,
   });
+  const isPdf = !isVideo && (ext === '.pdf' || mime === 'application/pdf' || /\.pdf$/i.test(filename || ''));
+  const isImage = !isVideo && !isPdf && (['.png', '.jpg', '.jpeg', '.webp', '.gif'].includes(ext) || mime.startsWith('image/'));
 
   useEffect(() => {
     setStartSeconds(Math.max(0, Math.floor(Number(requestedStart) || 0)));
@@ -144,7 +168,6 @@ export default function RightPreviewDrawer({ previewState, onClose }) {
     setPredictions([]);
     setPredictError('');
     setHeatmapNotice('');
-    setShowRawSnippet(false);
     setExpandedPageText({});
     if (drawerTab === 'heatmap' && documentId) {
       loadHeatmap();
@@ -153,6 +176,7 @@ export default function RightPreviewDrawer({ previewState, onClose }) {
 
   useEffect(() => {
     setOverridePageNum(null);
+    setOverrideSnippet(null);
   }, [documentId, pageNumber]);
 
   // 依頁碼聚合熱力圖資料
@@ -293,6 +317,7 @@ export default function RightPreviewDrawer({ previewState, onClose }) {
   if (!previewState) return null;
 
   const pageNum = overridePageNum ?? pageNumber ?? sourceLocation?.pageNumber ?? sourceLocation?.slideNumber ?? null;
+  const targetSinglePage = Math.max(1, Number(pageNum) || 1);
   const isPptx = fileExtension === '.pptx' || sourceLocation?.type === 'pptx';
   const basePreviewUrl = getDocumentActionUrl(documentId, 'preview');
   const targetUrl = pageNum
@@ -301,8 +326,191 @@ export default function RightPreviewDrawer({ previewState, onClose }) {
 
   function handleJumpToHeatmapPage(targetPage) {
     setOverridePageNum(targetPage);
+    setOverrideSnippet(null);
     setDrawerTab('preview');
   }
+
+  // 單頁 PDF 渲染 ＋ 原位文字層螢光高亮
+  useEffect(() => {
+    if (!previewState || drawerTab !== 'preview' || !isPdf || !documentId || !basePreviewUrl) {
+      return;
+    }
+    let cancelled = false;
+    let renderTask = null;
+
+    async function renderCitedPdfPage() {
+      try {
+        setPdfPageState((prev) => ({ ...prev, status: 'loading', error: '' }));
+        const pdfDoc = await getCachedPdfDocument(basePreviewUrl);
+        if (cancelled) return;
+
+        const safePage = Math.min(Math.max(1, targetSinglePage), pdfDoc.numPages);
+        const page = await pdfDoc.getPage(safePage);
+        if (cancelled || !pdfCanvasRef.current) return;
+
+        const containerWidth = Math.max(300, (pdfScrollRef.current?.clientWidth || 440) - 32);
+        const unscaledViewport = page.getViewport({ scale: 1 });
+        const cssScale = (containerWidth / unscaledViewport.width) * pdfZoom;
+        const cssViewport = page.getViewport({ scale: cssScale });
+        const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+        const renderViewport = page.getViewport({ scale: cssScale * dpr });
+
+        const canvas = pdfCanvasRef.current;
+        const ctx = canvas.getContext('2d');
+        canvas.width = Math.floor(renderViewport.width);
+        canvas.height = Math.floor(renderViewport.height);
+        canvas.style.width = `${Math.floor(cssViewport.width)}px`;
+        canvas.style.height = `${Math.floor(cssViewport.height)}px`;
+
+        renderTask = page.render({ canvasContext: ctx, viewport: renderViewport });
+        await renderTask.promise;
+        if (cancelled) return;
+
+        // 取得該頁文字層並比對引用段落座標
+        const textContent = await page.getTextContent();
+        if (cancelled) return;
+
+        const items = Array.isArray(textContent?.items) ? textContent.items : [];
+        const hasTextLayer = items.some((it) => it && typeof it.str === 'string' && it.str.trim().length > 0);
+
+        const matchedIndices = new Set();
+        const rawSource = [snippet, previewState?.highlightQuery].filter(Boolean).join(' ');
+        if (hasTextLayer && rawSource.trim().length > 0) {
+          const cleanSource = rawSource
+            .replace(/\[(?:第\s*\d+\s*頁|投影片\s*\d+)\]/g, ' ')
+            .replace(/[$\\{}]/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .toLowerCase();
+
+          // 建立頁面正規化字串與字元 -> item 索引對照
+          let normPage = '';
+          const charToItemIdx = [];
+          items.forEach((it, idx) => {
+            const s = String(it?.str || '').replace(/\s+/g, '').toLowerCase();
+            for (let k = 0; k < s.length; k += 1) {
+              normPage += s[k];
+              charToItemIdx.push(idx);
+            }
+          });
+
+          const compactSource = cleanSource.replace(/\s+/g, '');
+          // 1. 滑動視窗子字串比對（精準命中原文段落）
+          const winLen = Math.min(18, Math.max(8, Math.floor(compactSource.length * 0.4)));
+          if (compactSource.length >= 6 && normPage.length >= 6) {
+            for (let pos = 0; pos <= compactSource.length - winLen; pos += 6) {
+              const probe = compactSource.slice(pos, pos + winLen);
+              const hitIdx = normPage.indexOf(probe);
+              if (hitIdx !== -1) {
+                for (let c = hitIdx; c < hitIdx + probe.length && c < charToItemIdx.length; c += 1) {
+                  matchedIndices.add(charToItemIdx[c]);
+                }
+              }
+            }
+          }
+
+          // 2. 若片段經 AI 改寫或公式斷裂，改以關鍵詞重疊比對
+          if (matchedIndices.size < 2) {
+            const tokens = cleanSource
+              .split(/[\s,.;:!?，。；：！？、()[\]]+/)
+              .map((t) => t.trim())
+              .filter((t) => t.length >= 2)
+              .slice(0, 14);
+            items.forEach((it, idx) => {
+              const itemLow = String(it?.str || '').toLowerCase();
+              if (!itemLow.trim()) return;
+              if (tokens.some((tok) => itemLow.includes(tok))) {
+                matchedIndices.add(idx);
+              }
+            });
+          }
+        }
+
+        const highlights = [];
+        Array.from(matchedIndices)
+          .sort((a, b) => a - b)
+          .forEach((idx) => {
+            const item = items[idx];
+            if (!item || !item.transform || !String(item.str || '').trim()) return;
+            const tx = pdfjsLib.Util.transform(cssViewport.transform, item.transform);
+            const fontHeight = Math.max(10, Math.hypot(tx[2], tx[3]) || ((item.height || 12) * cssViewport.scale));
+            const left = Math.max(0, tx[4]);
+            const top = Math.max(0, tx[5] - fontHeight * 0.85);
+            const width = Math.max(8, (item.width || 0) * cssViewport.scale);
+            const height = fontHeight * 1.18;
+            highlights.push({ left, top, width, height });
+          });
+
+        setPdfPageState({
+          status: 'ready',
+          error: '',
+          isScanned: !hasTextLayer,
+          width: Math.floor(cssViewport.width),
+          height: Math.floor(cssViewport.height),
+          highlights,
+        });
+      } catch (err) {
+        if (err?.name === 'RenderingCancelledException' || cancelled) return;
+        setPdfPageState({
+          status: 'error',
+          error: err?.message || 'PDF 頁面載入失敗',
+          isScanned: false,
+          width: 0,
+          height: 0,
+          highlights: [],
+        });
+      }
+    }
+
+    renderCitedPdfPage();
+    return () => {
+      cancelled = true;
+      if (renderTask) {
+        try {
+          renderTask.cancel();
+        } catch {
+          // ignore
+        }
+      }
+    };
+  }, [previewState, drawerTab, isPdf, documentId, basePreviewUrl, targetSinglePage, pdfZoom, snippet]);
+
+  // 自動捲動對焦至第一個高亮框
+  useEffect(() => {
+    if (pdfPageState.status === 'ready' && pdfPageState.highlights.length > 0 && firstHighlightRef.current) {
+      firstHighlightRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [pdfPageState.status, pdfPageState.highlights]);
+
+  // 非 PDF 文件（DOCX / TXT / MD / PPTX）僅載入該被引用單頁內容
+  useEffect(() => {
+    if (!previewState || drawerTab !== 'preview' || isPdf || isVideo || isImage || !documentId) {
+      return;
+    }
+    if (snippet && snippet.trim().length > 0) {
+      setNonPdfText({ loading: false, text: snippet });
+      return;
+    }
+    let cancelled = false;
+    async function loadSinglePageChunks() {
+      try {
+        setNonPdfText({ loading: true, text: '' });
+        const res = await apiFetch(`/api/analytics/heatmap/document/${documentId}`);
+        const json = await res.json();
+        if (cancelled) return;
+        const chunks = json?.data?.chunks || [];
+        const pageChunks = chunks.filter((c) => Number(c.page_number || 1) === targetSinglePage);
+        const text = (pageChunks.length > 0 ? pageChunks : chunks.slice(0, 2))
+          .map((c) => c.content)
+          .join('\n\n');
+        setNonPdfText({ loading: false, text });
+      } catch {
+        if (!cancelled) setNonPdfText({ loading: false, text: '' });
+      }
+    }
+    loadSinglePageChunks();
+    return () => { cancelled = true; };
+  }, [previewState, drawerTab, isPdf, isVideo, isImage, documentId, snippet, targetSinglePage]);
 
   function handleJumpToSeconds(sec) {
     const clean = Math.max(0, Math.floor(Number(sec) || 0));
@@ -348,22 +556,82 @@ export default function RightPreviewDrawer({ previewState, onClose }) {
               ▶ 跳轉播放：{formatSecondsToTimestamp(startSeconds)}
             </span>
           ) : pageNum ? (
-            <span style={{
-              display: 'inline-block',
-              marginTop: '0.2rem',
-              fontSize: '0.72rem',
-              fontWeight: 600,
-              padding: '0.1rem 0.45rem',
-              borderRadius: '9999px',
-              backgroundColor: 'var(--primary-light)',
-              color: 'var(--primary)',
-            }}>
-              定位至第 {pageNum} {isPptx ? '張投影片' : '頁'}
-            </span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap', marginTop: '0.25rem' }}>
+              <span style={{
+                display: 'inline-block',
+                fontSize: '0.72rem',
+                fontWeight: 700,
+                padding: '0.1rem 0.5rem',
+                borderRadius: '9999px',
+                backgroundColor: 'var(--primary-light)',
+                color: 'var(--primary)',
+                border: '1px solid var(--primary-border)',
+              }}>
+                第 {pageNum} {isPptx ? '張投影片' : '頁'}
+              </span>
+              {citedPages.length > 1 && citedPages.map((cp) => {
+                const active = Number(cp.pageNumber) === Number(targetSinglePage);
+                return (
+                  <button
+                    key={cp.pageNumber}
+                    type="button"
+                    onClick={() => {
+                      setOverridePageNum(cp.pageNumber);
+                      setOverrideSnippet(cp.snippet || '');
+                      setDrawerTab('preview');
+                    }}
+                    style={{
+                      fontSize: '0.68rem',
+                      fontWeight: active ? 700 : 500,
+                      padding: '0.08rem 0.42rem',
+                      borderRadius: '6px',
+                      border: active ? '1px solid var(--primary)' : '1px solid var(--border-color)',
+                      backgroundColor: active ? 'var(--primary)' : 'var(--surface-muted)',
+                      color: active ? '#ffffff' : 'var(--text-muted)',
+                      cursor: 'pointer',
+                    }}
+                    title={`切換至引用第 ${cp.pageNumber} 頁`}
+                  >
+                    p.{cp.pageNumber}
+                  </button>
+                );
+              })}
+            </div>
           ) : null}
         </div>
 
         <div style={{ display: 'flex', gap: '0.35rem', flexShrink: 0, alignItems: 'center' }}>
+          {isPdf && drawerTab === 'preview' && (
+            <div style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '2px',
+              padding: '2px',
+              borderRadius: '6px',
+              border: '1px solid var(--border-color)',
+              backgroundColor: 'var(--surface-muted)',
+            }}>
+              {[1, 1.25, 1.5].map((z) => (
+                <button
+                  key={z}
+                  type="button"
+                  onClick={() => setPdfZoom(z)}
+                  style={{
+                    fontSize: '0.68rem',
+                    fontWeight: pdfZoom === z ? 700 : 500,
+                    padding: '0.18rem 0.4rem',
+                    borderRadius: '4px',
+                    border: 'none',
+                    backgroundColor: pdfZoom === z ? 'var(--primary)' : 'transparent',
+                    color: pdfZoom === z ? '#ffffff' : 'var(--text-muted)',
+                    cursor: 'pointer',
+                  }}
+                >
+                  {Math.round(z * 100)}%
+                </button>
+              ))}
+            </div>
+          )}
           <a
             href={targetUrl}
             target="_blank"
@@ -771,67 +1039,7 @@ export default function RightPreviewDrawer({ previewState, onClose }) {
             )}
           </div>
         </div>
-      ) : (
-        <>
-          {snippet && (
-            <div style={{
-              padding: '0.75rem 1rem',
-              borderBottom: '1px solid var(--border-color)',
-              backgroundColor: 'var(--surface-muted)',
-              maxHeight: '210px',
-              overflowY: 'auto',
-            }}>
-              <div style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: '0.5rem',
-                marginBottom: '0.45rem',
-                flexWrap: 'wrap',
-              }}>
-                <span style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--primary)' }}>
-                  📌 引用來源原文段落
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setShowRawSnippet((prev) => !prev)}
-                  style={{
-                    fontSize: '0.7rem',
-                    padding: '0.15rem 0.5rem',
-                    borderRadius: '6px',
-                    border: '1px solid var(--border-color)',
-                    backgroundColor: 'var(--surface-color)',
-                    color: 'var(--text-muted)',
-                    cursor: 'pointer',
-                  }}
-                >
-                  {showRawSnippet ? '✨ 顯示整理後段落' : '📄 顯示原始擷取文字'}
-                </button>
-              </div>
-              <div
-                className="border-l-4 border-indigo-500 leading-relaxed"
-                style={{
-                  fontSize: '0.84rem',
-                  lineHeight: 1.72,
-                  color: 'var(--text-main)',
-                  backgroundColor: 'var(--surface-color)',
-                  borderTop: '1px solid var(--border-color)',
-                  borderRight: '1px solid var(--border-color)',
-                  borderBottom: '1px solid var(--border-color)',
-                  borderLeft: '4px solid #6366f1',
-                  borderRadius: '8px',
-                  padding: '0.7rem 0.9rem',
-                  whiteSpace: 'pre-wrap',
-                }}
-              >
-                {showRawSnippet
-                  ? snippet
-                  : renderHighlightedSnippet(formatSourceSnippet(snippet), previewState?.highlightQuery)}
-              </div>
-            </div>
-          )}
-
-      {isVideo ? (
+      ) : isVideo ? (
         <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'hidden' }}>
           {/* 頂部影片播放器 */}
           <div style={{ padding: '0.75rem 1rem', borderBottom: '1px solid var(--border-color)', backgroundColor: 'var(--surface-muted)' }}>
@@ -903,17 +1111,137 @@ export default function RightPreviewDrawer({ previewState, onClose }) {
             )}
           </div>
         </div>
-      ) : (
-        <div style={{ flex: 1, minHeight: 0, backgroundColor: 'var(--bg-color)' }}>
-          <iframe
-            key={targetUrl}
-            src={targetUrl}
-            title={filename || '講義預覽'}
-            style={{ width: '100%', height: '100%', border: 'none' }}
+      ) : isPdf ? (
+        <div
+          ref={pdfScrollRef}
+          style={{
+            flex: 1,
+            minHeight: 0,
+            overflow: 'auto',
+            backgroundColor: 'var(--bg-color)',
+            padding: '1rem',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            gap: '0.75rem',
+          }}
+        >
+          {pdfPageState.isScanned && (
+            <div style={{
+              width: '100%',
+              padding: '0.45rem 0.75rem',
+              borderRadius: '8px',
+              backgroundColor: 'var(--warning-bg)',
+              border: '1px solid var(--warning)',
+              color: 'var(--warning)',
+              fontSize: '0.75rem',
+              fontWeight: 600,
+              textAlign: 'center',
+            }}>
+              此為掃描影像頁，已為您定位至第 {targetSinglePage} 頁
+            </div>
+          )}
+
+          {pdfPageState.status === 'loading' && (
+            <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', padding: '1.5rem 0' }}>
+              ⏳ 正在渲染第 {targetSinglePage} 頁與原位螢光標記...
+            </div>
+          )}
+
+          {pdfPageState.status === 'error' && (
+            <div style={{
+              width: '100%',
+              padding: '0.75rem',
+              borderRadius: '8px',
+              backgroundColor: 'var(--danger-bg)',
+              border: '1px solid var(--danger)',
+              color: 'var(--danger)',
+              fontSize: '0.78rem',
+            }}>
+              {pdfPageState.error}
+            </div>
+          )}
+
+          <div
+            style={{
+              position: 'relative',
+              width: pdfPageState.width ? `${pdfPageState.width}px` : 'auto',
+              height: pdfPageState.height ? `${pdfPageState.height}px` : 'auto',
+              boxShadow: '0 8px 28px rgba(0,0,0,0.35)',
+              borderRadius: '4px',
+              overflow: 'hidden',
+              backgroundColor: '#ffffff',
+              flexShrink: 0,
+            }}
+          >
+            <canvas ref={pdfCanvasRef} style={{ display: 'block' }} />
+            <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}>
+              {pdfPageState.highlights.map((box, idx) => (
+                <div
+                  key={idx}
+                  ref={idx === 0 ? firstHighlightRef : null}
+                  style={{
+                    position: 'absolute',
+                    left: `${box.left}px`,
+                    top: `${box.top}px`,
+                    width: `${box.width}px`,
+                    height: `${box.height}px`,
+                    background: 'rgba(250, 204, 21, 0.38)',
+                    borderBottom: '2px solid rgba(234, 179, 8, 0.8)',
+                    borderRadius: '2px',
+                  }}
+                />
+              ))}
+            </div>
+          </div>
+        </div>
+      ) : isImage ? (
+        <div style={{
+          flex: 1,
+          minHeight: 0,
+          overflow: 'auto',
+          backgroundColor: 'var(--bg-color)',
+          padding: '1rem',
+          display: 'flex',
+          justifyContent: 'center',
+          alignItems: 'flex-start',
+        }}>
+          <img
+            src={basePreviewUrl}
+            alt={filename || '圖片預覽'}
+            style={{ maxWidth: '100%', borderRadius: '8px', boxShadow: '0 8px 24px rgba(0,0,0,0.25)' }}
           />
         </div>
-      )}
-        </>
+      ) : (
+        <div style={{
+          flex: 1,
+          minHeight: 0,
+          overflowY: 'auto',
+          backgroundColor: 'var(--bg-color)',
+          padding: '1rem',
+        }}>
+          <div style={{
+            padding: '0.85rem 1rem',
+            borderRadius: '10px',
+            backgroundColor: 'var(--surface-color)',
+            border: '1px solid var(--border-color)',
+            fontSize: '0.84rem',
+            lineHeight: 1.72,
+            color: 'var(--text-main)',
+            whiteSpace: 'pre-wrap',
+          }}>
+            {nonPdfText.loading ? (
+              <span style={{ color: 'var(--text-muted)' }}>⏳ 載入第 {targetSinglePage} 頁內容中...</span>
+            ) : nonPdfText.text ? (
+              renderHighlightedSnippet(
+                formatSourceSnippet(nonPdfText.text),
+                previewState?.highlightQuery || snippet
+              )
+            ) : (
+              <span style={{ color: 'var(--text-muted)' }}>暫無第 {targetSinglePage} 頁可顯示內容</span>
+            )}
+          </div>
+        </div>
       )}
     </aside>
   );
