@@ -305,11 +305,11 @@ export default function RightPreviewDrawer({ previewState, onClose }) {
   const lightboxScrollRef = useRef(null);
   const lightboxFirstHighlightRef = useRef(null);
 
-  const documentId = previewState?.documentId;
-  const filename = previewState?.filename || previewState?.title;
-  const fileExtension = previewState?.fileExtension;
-  const pageNumber = previewState?.pageNumber;
-  const snippet = overrideSnippet ?? previewState?.snippet;
+  const documentId = previewState?.documentId || previewState?.document_id || null;
+  const filename = previewState?.filename || previewState?.documentTitle || previewState?.document_title || previewState?.title || '';
+  const fileExtension = previewState?.fileExtension || previewState?.file_extension || '';
+  const pageNumber = previewState?.pageNumber ?? previewState?.page_number ?? null;
+  const snippet = overrideSnippet ?? previewState?.sourceQuote ?? previewState?.snippet ?? previewState?.content ?? '';
   const sourceLocation = previewState?.sourceLocation;
   const requestedStart = previewState?.startSeconds ?? sourceLocation?.startSeconds ?? 0;
   const seekToken = previewState?.seekToken ?? 0;
@@ -317,11 +317,16 @@ export default function RightPreviewDrawer({ previewState, onClose }) {
     const raw = Array.isArray(previewState?.citedPages) ? previewState.citedPages : [];
     const map = new Map();
     for (const entry of raw) {
-      if (typeof entry === 'number') {
+      if (typeof entry === 'number' && Number.isFinite(entry) && entry > 0) {
         if (!map.has(entry)) map.set(entry, { pageNumber: entry, snippet: '' });
-      } else if (entry && entry.pageNumber) {
-        const p = Number(entry.pageNumber);
-        if (!map.has(p)) map.set(p, { pageNumber: p, snippet: entry.snippet || '' });
+      } else if (entry && (entry.pageNumber || entry.page_number)) {
+        const p = Number(entry.pageNumber || entry.page_number);
+        if (Number.isFinite(p) && p > 0 && !map.has(p)) {
+          map.set(p, {
+            pageNumber: p,
+            snippet: entry.sourceQuote || entry.snippet || entry.content || '',
+          });
+        }
       }
     }
     return Array.from(map.values()).sort((a, b) => a.pageNumber - b.pageNumber);
@@ -508,13 +513,11 @@ export default function RightPreviewDrawer({ previewState, onClose }) {
     return () => { cancelled = true; };
   }, [isVideo, documentId, previewState?.transcriptSegments]);
 
-  if (!previewState) return null;
-
   const pageNum = overridePageNum ?? pageNumber ?? sourceLocation?.pageNumber ?? sourceLocation?.slideNumber ?? null;
   const targetSinglePage = Math.max(1, Number(pageNum) || 1);
   const isPptx = fileExtension === '.pptx' || sourceLocation?.type === 'pptx';
-  const basePreviewUrl = getDocumentActionUrl(documentId, 'preview');
-  const targetUrl = pageNum
+  const basePreviewUrl = documentId ? getDocumentActionUrl(documentId, 'preview') : '';
+  const targetUrl = basePreviewUrl && pageNum
     ? `${basePreviewUrl}${isPptx ? `#slide-${pageNum}` : `#page=${pageNum}`}`
     : basePreviewUrl;
 
@@ -778,6 +781,8 @@ export default function RightPreviewDrawer({ previewState, onClose }) {
       videoRef.current.play().catch(() => {});
     }
   }
+
+  if (!previewState || !documentId) return null;
 
   return (
     <aside className="workspace-right">

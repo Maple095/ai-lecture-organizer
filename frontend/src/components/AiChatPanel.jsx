@@ -505,14 +505,39 @@ export default function AiChatPanel({
 
   function openCitationInDrawer(citation, highlightQuery = '', allMessageCitations = []) {
     if (!citation) return;
-    const matchedDoc = documents.find((d) => d.id === citation.documentId);
+    const resolvedDocId = citation.documentId || citation.document_id;
+    if (!resolvedDocId) return;
+    const matchedDoc = documents.find((d) => d.id === resolvedDocId);
+    const resolvedTitle =
+      citation.filename ||
+      citation.documentTitle ||
+      citation.document_title ||
+      citation.title ||
+      matchedDoc?.original_filename ||
+      '講義原文預覽';
+    const resolvedPage = Math.max(
+      1,
+      Number(
+        citation.pageNumber ||
+          citation.page_number ||
+          citation.sourceLocation?.pageNumber ||
+          citation.sourceLocation?.slideNumber ||
+          1
+      ) || 1
+    );
+    const resolvedQuote = citation.sourceQuote || citation.content || citation.snippet || '';
+
     const citedPagesMap = new Map();
     if (Array.isArray(allMessageCitations)) {
       for (const c of allMessageCitations) {
-        if (c?.documentId === citation.documentId && c?.pageNumber) {
-          const p = Number(c.pageNumber);
-          if (!citedPagesMap.has(p)) {
-            citedPagesMap.set(p, { pageNumber: p, snippet: c.snippet || '' });
+        const cDocId = c?.documentId || c?.document_id;
+        const cPage = Number(c?.pageNumber || c?.page_number || c?.sourceLocation?.pageNumber || 0);
+        if (cDocId === resolvedDocId && Number.isFinite(cPage) && cPage > 0) {
+          if (!citedPagesMap.has(cPage)) {
+            citedPagesMap.set(cPage, {
+              pageNumber: cPage,
+              snippet: c.sourceQuote || c.content || c.snippet || '',
+            });
           }
         }
       }
@@ -520,15 +545,17 @@ export default function AiChatPanel({
     const citedPages = Array.from(citedPagesMap.values()).sort((a, b) => a.pageNumber - b.pageNumber);
 
     setPreviewState({
-      documentId: citation.documentId,
-      filename: citation.filename,
-      fileExtension: citation.fileExtension,
-      pageNumber: citation.pageNumber,
-      snippet: citation.snippet,
+      documentId: resolvedDocId,
+      documentTitle: resolvedTitle,
+      filename: resolvedTitle,
+      fileExtension: citation.fileExtension || matchedDoc?.file_extension || '',
+      pageNumber: resolvedPage,
+      sourceQuote: resolvedQuote,
+      snippet: resolvedQuote,
       sourceLocation: citation.sourceLocation,
-      mimeType: matchedDoc?.mime_type,
+      mimeType: matchedDoc?.mime_type || '',
       startSeconds: citation.sourceLocation?.startSeconds ?? 0,
-      highlightQuery,
+      highlightQuery: highlightQuery || '',
       citedPages,
     });
   }
