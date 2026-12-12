@@ -11,9 +11,16 @@ const FOCUS_MODES = [
   { id: 'comparisons', label: '易混淆對比與陷阱', desc: '整理比較表格與常見考題陷阱' },
 ];
 
-export default function CheatSheetView({ courses = [], onOpenNotebook }) {
-  const [selectedCourseId, setSelectedCourseId] = useState('');
-  const [documents, setDocuments] = useState([]);
+export default function CheatSheetView({
+  courses = [],
+  documents: propDocuments = [],
+  selectedCourseId: propCourseId = '',
+  onOpenPreview,
+  onOpenNotebook,
+}) {
+  const [selectedCourseId, setSelectedCourseId] = useState(propCourseId || '');
+  const [documents, setDocuments] = useState(Array.isArray(propDocuments) ? propDocuments : []);
+  const [loadingDocs, setLoadingDocs] = useState(false);
   const [selectedDocIds, setSelectedDocIds] = useState([]);
   const [focusMode, setFocusMode] = useState('comprehensive');
   const [prioritizeExamHits, setPrioritizeExamHits] = useState(true);
@@ -34,19 +41,33 @@ export default function CheatSheetView({ courses = [], onOpenNotebook }) {
   const paperRef = useRef(null);
 
   useEffect(() => {
+    if (propCourseId !== undefined) {
+      setSelectedCourseId(propCourseId || '');
+    }
+  }, [propCourseId]);
+
+  useEffect(() => {
+    if (Array.isArray(propDocuments) && propDocuments.length > 0) {
+      setDocuments(propDocuments);
+      return;
+    }
     const loadDocuments = async () => {
+      setLoadingDocs(true);
       try {
         const res = await apiFetch('/api/documents?page=1&limit=100');
-        const data = await res.json();
-        if (res.ok && data?.success) {
-          setDocuments(data.data?.documents || data.documents || []);
+        const json = await res.json();
+        if (res.ok && json?.success) {
+          const items = json.data?.items || json.data?.documents || json.documents || [];
+          setDocuments(items);
         }
       } catch (err) {
         console.error('載入講義列表失敗:', err);
+      } finally {
+        setLoadingDocs(false);
       }
     };
     loadDocuments();
-  }, []);
+  }, [propDocuments]);
 
   useEffect(() => {
     const loadSavedCheatSheet = async () => {
@@ -55,9 +76,9 @@ export default function CheatSheetView({ courses = [], onOpenNotebook }) {
       try {
         const qs = selectedCourseId ? `?courseId=${encodeURIComponent(selectedCourseId)}` : '';
         const res = await apiFetch(`/api/analytics/cheatsheet${qs}`);
-        const data = await res.json();
-        if (res.ok && data?.success) {
-          setCheatSheet(data.data || null);
+        const json = await res.json();
+        if (res.ok && json?.success) {
+          setCheatSheet(json.data || null);
         }
       } catch (err) {
         console.error('讀取已儲存大抄失敗:', err);
@@ -69,9 +90,16 @@ export default function CheatSheetView({ courses = [], onOpenNotebook }) {
   }, [selectedCourseId]);
 
   const filteredDocuments = useMemo(() => {
-    const completed = documents.filter((d) => d.status === 'completed' || !d.status);
-    if (!selectedCourseId) return completed;
-    return completed.filter((d) => d.course_id === selectedCourseId || d.courseId === selectedCourseId);
+    const validLectures = (documents || []).filter((doc) => {
+      const status = doc.status;
+      const isReady = status !== 'error' && status !== 'processing';
+      const isNotExam = doc.doc_category !== 'exam' && doc.docCategory !== 'exam';
+      return isReady && isNotExam;
+    });
+    if (!selectedCourseId) return validLectures;
+    return validLectures.filter(
+      (doc) => doc.course_id === selectedCourseId || doc.courseId === selectedCourseId
+    );
   }, [documents, selectedCourseId]);
 
   const toggleDocSelection = (docId) => {
@@ -105,11 +133,11 @@ export default function CheatSheetView({ courses = [], onOpenNotebook }) {
           model: ai.model || undefined,
         }),
       });
-      const data = await res.json();
-      if (!res.ok || !data?.success) {
-        throw new Error(data?.message || data?.error || '生成考前大抄失敗');
+      const json = await res.json();
+      if (!res.ok || !json?.success) {
+        throw new Error(json?.message || json?.error?.message || json?.error || '生成考前大抄失敗');
       }
-      setCheatSheet(data.data);
+      setCheatSheet(json.data);
       showToast(condenseToOnePage ? '已濃縮為單頁 A4 考前大抄' : '考前大抄生成完成');
     } catch (err) {
       setError(err.message || '生成失敗，請確認已上傳講義並設定 AI 金鑰');
@@ -134,11 +162,11 @@ export default function CheatSheetView({ courses = [], onOpenNotebook }) {
           sections: cheatSheet.sections || [],
         }),
       });
-      const data = await res.json();
-      if (!res.ok || !data?.success) {
-        throw new Error(data?.message || '儲存失敗');
+      const json = await res.json();
+      if (!res.ok || !json?.success) {
+        throw new Error(json?.message || '儲存失敗');
       }
-      setCheatSheet(data.data);
+      setCheatSheet(json.data);
       setEditMode(false);
       showToast('已儲存大抄修改');
     } catch (err) {
@@ -182,12 +210,17 @@ export default function CheatSheetView({ courses = [], onOpenNotebook }) {
 
   const handleOpenSourcePreview = (item) => {
     if (!item?.documentId) return;
-    setPreviewState({
+    const nextPreview = {
       documentId: item.documentId,
       title: item.documentTitle || '講義預覽',
       pageNumber: Number(item.pageNumber) || 1,
       snippet: item.content || '',
-    });
+    };
+    if (onOpenPreview) {
+      onOpenPreview(nextPreview);
+    } else {
+      setPreviewState(nextPreview);
+    }
   };
 
   const handleDownloadPdf = async () => {
@@ -317,22 +350,30 @@ export default function CheatSheetView({ courses = [], onOpenNotebook }) {
     return found?.name || found?.title || '指定課程';
   }, [courses, selectedCourseId]);
 
+  const activeModeLabel = useMemo(() => {
+    const modeId = cheatSheet?.focusMode || focusMode;
+    return FOCUS_MODES.find((m) => m.id === modeId)?.label || '全能綜合';
+  }, [cheatSheet, focusMode]);
+
   return (
-    <div className="flex flex-col lg:flex-row h-[calc(100vh-5.5rem)] gap-4 p-4 bg-slate-100 dark:bg-slate-950 text-slate-900 dark:text-slate-100 overflow-hidden">
-      {/* 左側控制面板 */}
-      <aside className="w-full lg:w-80 shrink-0 flex flex-col gap-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 overflow-y-auto shadow-sm">
-        <div>
-          <h2 className="text-lg font-bold flex items-center gap-2 text-slate-900 dark:text-white">
-            <span>📄</span> 考前大抄生成器
-          </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            將講義濃縮為高密度 A4 考前急救單，附精準頁碼出處與考點加權。
-          </p>
+    <div className="flex flex-col lg:flex-row h-[calc(100vh-64px)] overflow-hidden bg-slate-950 text-slate-100">
+      {/* 左側固定設定側邊欄 */}
+      <aside className="w-full lg:w-[360px] shrink-0 overflow-y-auto border-b lg:border-b-0 lg:border-r border-slate-800 bg-slate-900/90 p-5 space-y-5">
+        <div className="flex items-start gap-3">
+          <div className="w-10 h-10 rounded-xl bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center text-xl shrink-0">
+            📄
+          </div>
+          <div>
+            <h2 className="text-base font-bold text-white tracking-tight">考前大抄生成器</h2>
+            <p className="text-xs text-slate-400 mt-0.5 leading-relaxed">
+              濃縮講義為高密度 A4 考前急救單，附頁碼出處與考點加權。
+            </p>
+          </div>
         </div>
 
-        {/* 課程範圍 */}
+        {/* 課程資料夾範圍 */}
         <div>
-          <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+          <label className="block text-xs font-semibold text-slate-300 mb-1.5">
             課程資料夾範圍
           </label>
           <select
@@ -341,7 +382,7 @@ export default function CheatSheetView({ courses = [], onOpenNotebook }) {
               setSelectedCourseId(e.target.value);
               setSelectedDocIds([]);
             }}
-            className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            className="w-full rounded-lg bg-slate-800 border border-slate-700 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
           >
             <option value="">全部課程講義</option>
             {courses.map((c) => (
@@ -352,42 +393,55 @@ export default function CheatSheetView({ courses = [], onOpenNotebook }) {
           </select>
         </div>
 
-        {/* 勾選特定講義 */}
+        {/* 指定講義清單 */}
         <div>
-          <div className="flex items-center justify-between mb-1">
-            <label className="text-xs font-semibold text-slate-600 dark:text-slate-300">
-              指定講義（未勾選則涵蓋範圍內全部）
+          <div className="flex items-center justify-between mb-1.5">
+            <label className="text-xs font-semibold text-slate-300">
+              指定講義（未勾選則涵蓋全部）
             </label>
             {selectedDocIds.length > 0 && (
               <button
                 type="button"
                 onClick={() => setSelectedDocIds([])}
-                className="text-[11px] text-indigo-500 hover:underline cursor-pointer"
+                className="text-[11px] text-indigo-400 hover:text-indigo-300 hover:underline cursor-pointer"
               >
                 清除 ({selectedDocIds.length})
               </button>
             )}
           </div>
-          <div className="max-h-36 overflow-y-auto space-y-1 pr-1 border border-slate-200 dark:border-slate-800 rounded-xl p-2 bg-slate-50 dark:bg-slate-800/50">
-            {filteredDocuments.length === 0 ? (
-              <div className="text-xs text-slate-400 py-2 text-center">尚無已完成解析的講義</div>
+          <div className="max-h-40 overflow-y-auto rounded-lg border border-slate-800 bg-slate-950/60 p-2.5 space-y-1.5">
+            {loadingDocs ? (
+              <div className="text-xs text-slate-400 py-3 text-center">載入講義清單中...</div>
+            ) : filteredDocuments.length === 0 ? (
+              <div className="text-xs text-slate-500 py-3 text-center">尚無已完成解析的講義</div>
             ) : (
               filteredDocuments.map((doc) => {
                 const checked = selectedDocIds.includes(doc.id);
+                const displayName = doc.original_filename || doc.title || '未命名講義';
+                const pageCount = doc.page_count || doc.pageCount;
                 return (
                   <label
                     key={doc.id}
-                    className="flex items-center gap-2 text-xs py-1 px-1.5 rounded-lg hover:bg-slate-200/60 dark:hover:bg-slate-700/50 cursor-pointer"
+                    className={`flex items-center gap-2.5 text-xs py-1.5 px-2 rounded-md cursor-pointer transition ${
+                      checked
+                        ? 'bg-indigo-500/15 text-indigo-100'
+                        : 'text-slate-300 hover:bg-slate-800/70'
+                    }`}
                   >
                     <input
                       type="checkbox"
                       checked={checked}
                       onChange={() => toggleDocSelection(doc.id)}
-                      className="rounded border-slate-400 text-indigo-600 focus:ring-indigo-500"
+                      className="rounded border-slate-600 bg-slate-800 text-indigo-500 focus:ring-indigo-500 shrink-0"
                     />
-                    <span className="truncate flex-1" title={doc.original_filename || doc.title}>
-                      {doc.original_filename || doc.title}
+                    <span className="truncate flex-1" title={displayName}>
+                      {displayName}
                     </span>
+                    {pageCount ? (
+                      <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 text-[10px] shrink-0">
+                        {pageCount} 頁
+                      </span>
+                    ) : null}
                   </label>
                 );
               })
@@ -397,51 +451,58 @@ export default function CheatSheetView({ courses = [], onOpenNotebook }) {
 
         {/* 大抄側重模式 */}
         <div>
-          <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
+          <label className="block text-xs font-semibold text-slate-300 mb-2">
             大抄側重模式
           </label>
-          <div className="space-y-1.5">
-            {FOCUS_MODES.map((m) => (
-              <button
-                key={m.id}
-                type="button"
-                onClick={() => setFocusMode(m.id)}
-                className={`w-full text-left px-3 py-2 rounded-xl border text-xs transition cursor-pointer ${
-                  focusMode === m.id
-                    ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-200'
-                    : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-600'
-                }`}
-              >
-                <div className="font-semibold">{m.label}</div>
-                <div className="text-[11px] opacity-75 mt-0.5">{m.desc}</div>
-              </button>
-            ))}
+          <div className="space-y-2">
+            {FOCUS_MODES.map((m) => {
+              const active = focusMode === m.id;
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => setFocusMode(m.id)}
+                  className={`w-full text-left px-3.5 py-2.5 rounded-xl border text-xs transition cursor-pointer ${
+                    active
+                      ? 'border-indigo-500 bg-indigo-500/15 ring-1 ring-indigo-500/40 text-indigo-100'
+                      : 'border-slate-800 bg-slate-800/50 text-slate-300 hover:border-slate-700 hover:bg-slate-800/80'
+                  }`}
+                >
+                  <div className="font-semibold flex items-center justify-between">
+                    <span>{m.label}</span>
+                    {active && <span className="text-[10px] text-indigo-400">已選取</span>}
+                  </div>
+                  <div className="text-[11px] text-slate-400 mt-0.5">{m.desc}</div>
+                </button>
+              );
+            })}
           </div>
         </div>
 
-        {/* 考點加權與欄數切換 */}
-        <label className="flex items-center gap-2 text-xs font-medium px-3 py-2.5 rounded-xl border border-amber-300/60 dark:border-amber-700/50 bg-amber-50/70 dark:bg-amber-950/30 text-amber-900 dark:text-amber-200 cursor-pointer">
+        {/* 考點加權開關 */}
+        <label className="flex items-center gap-2.5 text-xs font-medium px-3.5 py-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-200 cursor-pointer hover:bg-amber-500/15 transition">
           <input
             type="checkbox"
             checked={prioritizeExamHits}
             onChange={(e) => setPrioritizeExamHits(e.target.checked)}
-            className="rounded text-amber-600 focus:ring-amber-500"
+            className="rounded border-amber-500/50 bg-slate-900 text-amber-500 focus:ring-amber-500"
           />
           <span>🔥 優先納入考古題高頻考點</span>
         </label>
 
+        {/* A4 排版欄數 */}
         <div>
-          <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+          <label className="block text-xs font-semibold text-slate-300 mb-1.5">
             A4 排版欄數
           </label>
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-950/70 border border-slate-800">
             <button
               type="button"
               onClick={() => setColumns(2)}
-              className={`py-2 px-2 rounded-xl text-xs font-medium border cursor-pointer transition ${
+              className={`py-2 px-2 rounded-lg text-xs font-medium cursor-pointer transition ${
                 columns === 2
-                  ? 'border-indigo-500 bg-indigo-600 text-white'
-                  : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                  ? 'bg-indigo-600 text-white shadow-sm'
+                  : 'text-slate-400 hover:text-slate-200'
               }`}
             >
               雙欄標準 A4
@@ -449,10 +510,10 @@ export default function CheatSheetView({ courses = [], onOpenNotebook }) {
             <button
               type="button"
               onClick={() => setColumns(3)}
-              className={`py-2 px-2 rounded-xl text-xs font-medium border cursor-pointer transition ${
+              className={`py-2 px-2 rounded-lg text-xs font-medium cursor-pointer transition ${
                 columns === 3
-                  ? 'border-indigo-500 bg-indigo-600 text-white'
-                  : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                  ? 'bg-indigo-600 text-white shadow-sm'
+                  : 'text-slate-400 hover:text-slate-200'
               }`}
             >
               三欄高密度 A4
@@ -460,13 +521,13 @@ export default function CheatSheetView({ courses = [], onOpenNotebook }) {
           </div>
         </div>
 
-        {/* 生成按鈕 */}
-        <div className="space-y-2 pt-1">
+        {/* 底部主動作區 */}
+        <div className="space-y-2.5 pt-1">
           <button
             type="button"
             disabled={generating}
             onClick={() => handleGenerate(false)}
-            className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-white font-semibold text-sm shadow-md disabled:opacity-50 cursor-pointer transition"
+            className="w-full py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 font-medium text-sm text-white shadow-lg shadow-indigo-500/20 disabled:opacity-50 cursor-pointer transition"
           >
             {generating ? '⏳ AI 正在彙整大抄...' : '✨ AI 生成考前大抄'}
           </button>
@@ -474,66 +535,68 @@ export default function CheatSheetView({ courses = [], onOpenNotebook }) {
             type="button"
             disabled={generating}
             onClick={() => handleGenerate(true)}
-            className="w-full py-2 px-4 rounded-xl border border-indigo-400/50 bg-indigo-50 dark:bg-indigo-950/40 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 text-indigo-700 dark:text-indigo-200 font-medium text-xs disabled:opacity-50 cursor-pointer transition"
+            className="w-full py-2 rounded-lg border border-slate-700 bg-slate-800/80 hover:bg-slate-800 text-slate-200 font-medium text-xs disabled:opacity-50 cursor-pointer transition"
           >
             🗜️ 一鍵濃縮為單頁 A4
           </button>
         </div>
 
         {error && (
-          <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-300 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-200">
+          <div className="p-3 rounded-lg bg-rose-950/70 border border-rose-800/80 text-xs text-rose-200">
             {error}
           </div>
         )}
       </aside>
 
-      {/* 右側 A4 紙張預覽工作台 */}
-      <main className="flex-1 flex flex-col min-w-0 bg-slate-200/70 dark:bg-slate-900/70 border border-slate-300 dark:border-slate-800 rounded-2xl overflow-hidden">
-        {/* 頂部工具列 */}
-        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 shrink-0">
+      {/* 右側置中 A4 預覽工作台 */}
+      <main className="flex-1 flex flex-col overflow-hidden bg-slate-950">
+        {/* 頂部懸浮工具列 */}
+        <div className="h-14 shrink-0 border-b border-slate-800 bg-slate-900/70 px-6 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2">
-            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">預覽縮放：</span>
-            {[0.75, 1, 1.25].map((z) => (
-              <button
-                key={z}
-                type="button"
-                onClick={() => setZoom(z)}
-                className={`px-2.5 py-1 rounded-lg text-xs font-medium cursor-pointer transition ${
-                  zoom === z
-                    ? 'bg-indigo-600 text-white'
-                    : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
-                }`}
-              >
-                {Math.round(z * 100)}%
-              </button>
-            ))}
+            <span className="text-xs font-medium text-slate-400">縮放：</span>
+            <div className="flex items-center gap-1 bg-slate-950/80 border border-slate-800 rounded-lg p-0.5">
+              {[0.75, 1, 1.25].map((z) => (
+                <button
+                  key={z}
+                  type="button"
+                  onClick={() => setZoom(z)}
+                  className={`px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer transition ${
+                    zoom === z
+                      ? 'bg-indigo-600 text-white'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {Math.round(z * 100)}%
+                </button>
+              ))}
+            </div>
             {toast && (
-              <span className="ml-2 px-2.5 py-1 rounded-full bg-emerald-100 dark:bg-emerald-900/60 text-emerald-700 dark:text-emerald-200 text-xs font-medium">
+              <span className="ml-2 px-2.5 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-medium">
                 ✓ {toast}
               </span>
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-2.5">
             {cheatSheet && (
               <>
-                {editMode ? (
+                {editMode && (
                   <button
                     type="button"
                     disabled={saving}
                     onClick={handleSaveEdits}
-                    className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                    className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold cursor-pointer disabled:opacity-50 transition"
                   >
                     {saving ? '儲存中...' : '💾 儲存修改'}
                   </button>
-                ) : null}
+                )}
                 <button
                   type="button"
                   onClick={() => setEditMode((v) => !v)}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-medium border cursor-pointer transition ${
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium border cursor-pointer transition ${
                     editMode
-                      ? 'border-amber-500 bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-200'
-                      : 'border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+                      ? 'border-amber-500/60 bg-amber-500/15 text-amber-200'
+                      : 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700'
                   }`}
                 >
                   {editMode ? '完成編輯' : '✏️ 編輯／精簡模式'}
@@ -542,7 +605,7 @@ export default function CheatSheetView({ courses = [], onOpenNotebook }) {
                   type="button"
                   disabled={exporting}
                   onClick={handleDownloadPdf}
-                  className="px-3 py-1.5 rounded-xl bg-slate-800 dark:bg-slate-700 hover:bg-slate-700 dark:hover:bg-slate-600 text-white text-xs font-medium cursor-pointer disabled:opacity-50"
+                  className="px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-medium cursor-pointer disabled:opacity-50 transition"
                 >
                   {exporting ? '匯出中...' : '⬇️ 下載 A4 PDF'}
                 </button>
@@ -550,7 +613,7 @@ export default function CheatSheetView({ courses = [], onOpenNotebook }) {
                   type="button"
                   disabled={importingNotebook}
                   onClick={handleImportToNotebook}
-                  className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                  className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold cursor-pointer disabled:opacity-50 shadow-sm shadow-indigo-500/20 transition"
                 >
                   {importingNotebook ? '匯入中...' : '✍️ 匯入 GoodNotes 手寫筆記本'}
                 </button>
@@ -559,197 +622,243 @@ export default function CheatSheetView({ courses = [], onOpenNotebook }) {
           </div>
         </div>
 
-        {/* A4 紙張捲動畫布 */}
-        <div className="flex-1 overflow-auto p-6 flex justify-center items-start">
-          {loading ? (
-            <div className="text-sm text-slate-500 dark:text-slate-400 mt-16">
-              正在載入考前大抄...
-            </div>
-          ) : !cheatSheet ? (
-            <div className="max-w-md text-center mt-16 p-8 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-              <div className="text-4xl mb-3">📄</div>
-              <h3 className="text-base font-bold text-slate-800 dark:text-slate-100">
-                尚未生成考前大抄
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-2 leading-relaxed">
-                在左側選擇課程或講義範圍，點擊「✨ AI 生成考前大抄」，即可自動排版成附帶頁碼出處的 A4 考前急救單。
-              </p>
-            </div>
-          ) : (
+        {/* 可捲動置中畫布區 */}
+        <div className="flex-1 overflow-auto p-8 flex justify-center items-start">
+          <div
+            style={{
+              transform: `scale(${zoom})`,
+              transformOrigin: 'top center',
+              marginBottom: `${(zoom - 1) * 1123}px`,
+            }}
+            className="transition-transform duration-150"
+          >
+            {/* 列印級白底 A4 紙張 */}
             <div
-              style={{
-                transform: `scale(${zoom})`,
-                transformOrigin: 'top center',
-                marginBottom: `${(zoom - 1) * 1123}px`,
-              }}
-              className="transition-transform duration-150"
+              ref={paperRef}
+              className="w-[794px] min-h-[1123px] bg-white text-slate-900 shadow-2xl rounded-sm p-8 flex flex-col justify-between"
             >
-              {/* 列印級白底 A4 紙張 (794px x 1123px) */}
-              <div
-                ref={paperRef}
-                style={{ width: '794px', minHeight: '1123px', backgroundColor: '#ffffff', color: '#0f172a' }}
-                className="shadow-2xl rounded-sm p-7 flex flex-col justify-between border border-slate-300"
-              >
-                <div>
-                  {/* A4 頁首 */}
-                  <header className="border-b-2 border-slate-900 pb-2.5 mb-4 flex items-end justify-between gap-4">
-                    <div className="flex-1">
-                      {editMode ? (
-                        <input
-                          type="text"
-                          value={cheatSheet.title || ''}
-                          onChange={(e) => setCheatSheet({ ...cheatSheet, title: e.target.value })}
-                          className="w-full text-xl font-extrabold text-slate-900 border-b border-indigo-400 focus:outline-none bg-indigo-50/40 px-1"
-                        />
-                      ) : (
-                        <h1 className="text-xl font-extrabold tracking-tight text-slate-900">
-                          {cheatSheet.title || '考前大抄'}
-                        </h1>
-                      )}
-                      {editMode ? (
-                        <input
-                          type="text"
-                          value={cheatSheet.subtitle || ''}
-                          onChange={(e) => setCheatSheet({ ...cheatSheet, subtitle: e.target.value })}
-                          className="w-full text-xs text-slate-600 mt-1 border-b border-indigo-300 focus:outline-none bg-indigo-50/40 px-1"
-                        />
-                      ) : (
-                        <p className="text-xs text-slate-600 mt-0.5">
-                          {cheatSheet.subtitle || '核心公式與考點速查'}
-                        </p>
-                      )}
+              {loading ? (
+                <div className="flex-1 flex items-center justify-center">
+                  <div className="text-sm text-slate-500">⏳ 正在載入考前大抄...</div>
+                </div>
+              ) : !cheatSheet ? (
+                <>
+                  {/* 空白狀態 A4 頁首 */}
+                  <header className="flex justify-between items-end border-b-2 border-slate-800 pb-3 mb-5 gap-4">
+                    <div>
+                      <h1 className="text-2xl font-extrabold tracking-tight text-slate-900">
+                        考前急救大抄（A4 預覽）
+                      </h1>
+                      <p className="text-xs text-slate-500 mt-1">
+                        高密度重點公式、考點加權與精準頁碼索引
+                      </p>
                     </div>
-                    <div className="text-right text-[11px] text-slate-600 shrink-0 leading-tight">
-                      <div className="font-semibold text-slate-800">{selectedCourseName}</div>
-                      <div>{new Date(cheatSheet.updatedAt || Date.now()).toLocaleDateString('zh-TW')}</div>
-                      <div className="text-indigo-700 font-medium">
-                        {FOCUS_MODES.find((m) => m.id === (cheatSheet.focusMode || focusMode))?.label || '全能綜合'}
-                      </div>
+                    <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
+                      <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 text-[11px] font-medium">
+                        {selectedCourseName}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 text-[11px] font-medium">
+                        {activeModeLabel}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[11px]">
+                        {new Date().toLocaleDateString('zh-TW')}
+                      </span>
                     </div>
                   </header>
 
-                  {/* 內容區塊 */}
-                  <div className="space-y-4">
-                    {(cheatSheet.sections || []).map((section, secIdx) => (
-                      <section key={`${section.heading}-${secIdx}`}>
-                        <h2 className="text-xs font-bold uppercase tracking-wider text-white bg-slate-800 px-2.5 py-1 rounded-sm mb-2">
-                          {section.heading}
-                        </h2>
-                        <div
-                          className={`grid gap-2.5 ${
-                            columns === 3 ? 'grid-cols-3' : 'grid-cols-2'
-                          }`}
-                        >
-                          {(section.items || []).map((item, itemIdx) => (
-                            <div
-                              key={`${item.concept}-${itemIdx}`}
-                              className={`relative rounded-md border p-2.5 text-xs leading-snug break-inside-avoid ${
-                                Number(item.examHitCount) > 0
-                                  ? 'border-rose-300 bg-rose-50/40'
-                                  : 'border-slate-200 bg-slate-50/60'
-                              }`}
-                            >
-                              <div className="flex items-start justify-between gap-1.5 mb-1">
-                                <div className="font-bold text-slate-900 text-[12px] leading-tight">
-                                  {editMode ? (
-                                    <input
-                                      type="text"
-                                      value={item.concept || ''}
-                                      onChange={(e) =>
-                                        updateSectionItem(secIdx, itemIdx, 'concept', e.target.value)
-                                      }
-                                      className="w-full border border-indigo-300 rounded px-1 py-0.5 text-[11px] bg-white"
-                                    />
-                                  ) : (
-                                    item.concept
-                                  )}
-                                </div>
-                                <div className="flex items-center gap-1 shrink-0">
-                                  {Number(item.examHitCount) > 0 && (
-                                    <span className="px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-bold">
-                                      🔥 考過 {item.examHitCount} 次
-                                    </span>
-                                  )}
-                                  {item.documentTitle && (
-                                    <button
-                                      type="button"
-                                      onClick={() => handleOpenSourcePreview(item)}
-                                      title="點擊開啟對應講義頁碼"
-                                      className="px-1.5 py-0.5 rounded bg-indigo-100 hover:bg-indigo-200 text-indigo-800 text-[10px] font-medium cursor-pointer transition"
-                                    >
-                                      📄 {item.documentTitle} · p.{item.pageNumber || 1}
-                                    </button>
-                                  )}
-                                  {editMode && (
-                                    <button
-                                      type="button"
-                                      onClick={() => deleteSectionItem(secIdx, itemIdx)}
-                                      title="刪除此卡片"
-                                      className="px-1.5 py-0.5 rounded bg-rose-100 hover:bg-rose-200 text-rose-700 text-[10px] font-bold cursor-pointer"
-                                    >
-                                      ✕
-                                    </button>
-                                  )}
-                                </div>
-                              </div>
-
-                              {editMode ? (
-                                <textarea
-                                  rows={3}
-                                  value={item.content || ''}
-                                  onChange={(e) =>
-                                    updateSectionItem(secIdx, itemIdx, 'content', e.target.value)
-                                  }
-                                  className="w-full border border-indigo-300 rounded p-1 text-[11px] bg-white text-slate-900 font-mono"
-                                />
-                              ) : (
-                                <div className="text-[11px] text-slate-800 cheatsheet-markdown">
-                                  <MarkdownRenderer content={item.content || ''} />
-                                </div>
-                              )}
-
-                              {(item.tip || editMode) && (
-                                <div className="mt-1.5 pt-1 border-t border-dashed border-slate-300 text-[10px] text-amber-800 font-medium">
-                                  {editMode ? (
-                                    <input
-                                      type="text"
-                                      placeholder="速記口訣或陷阱..."
-                                      value={item.tip || ''}
-                                      onChange={(e) =>
-                                        updateSectionItem(secIdx, itemIdx, 'tip', e.target.value)
-                                      }
-                                      className="w-full border border-amber-300 rounded px-1 py-0.5 text-[10px] bg-white"
-                                    />
-                                  ) : (
-                                    <>💡 {item.tip}</>
-                                  )}
-                                </div>
-                              )}
-                            </div>
-                          ))}
-                        </div>
-                      </section>
-                    ))}
+                  {/* 空白狀態中央虛線框佔位提示 */}
+                  <div className="flex-1 flex items-center justify-center py-12">
+                    <div className="max-w-md w-full border-2 border-dashed border-slate-300 rounded-xl p-10 text-center bg-slate-50/70">
+                      <div className="text-4xl mb-3">📄</div>
+                      <h3 className="text-base font-bold text-slate-800">尚未生成考前大抄</h3>
+                      <p className="text-xs text-slate-500 mt-2 leading-relaxed">
+                        從左側選擇講義並點擊「✨ AI 生成考前大抄」，系統將自動為您整理雙欄／三欄重點與頁碼索引。
+                      </p>
+                    </div>
                   </div>
-                </div>
 
-                {/* A4 頁尾來源索引表 */}
-                {sourceIndexList.length > 0 && (
-                  <footer className="mt-6 pt-2.5 border-t border-slate-300 text-[10px] text-slate-600">
-                    <div className="font-bold text-slate-800 mb-1">📚 本頁大抄來源索引（Source Index）</div>
-                    <div className="flex flex-wrap gap-x-4 gap-y-1">
-                      {sourceIndexList.map((src) => (
-                        <span key={src.documentId || src.title}>
-                          <strong className="text-slate-800">{src.title}</strong>：p.
-                          {src.pages.length > 0 ? src.pages.join(', ') : '1'}
+                  <footer className="pt-3 border-t border-slate-200 text-[10px] text-slate-400 flex justify-between">
+                    <span>A4 列印標準尺寸（210mm × 297mm）</span>
+                    <span>支援 LaTeX 數學公式與一鍵匯出 PDF</span>
+                  </footer>
+                </>
+              ) : (
+                <>
+                  <div>
+                    {/* A4 頁首橫幅 */}
+                    <header className="flex justify-between items-end border-b-2 border-slate-800 pb-3 mb-5 gap-4">
+                      <div className="flex-1 min-w-0">
+                        {editMode ? (
+                          <input
+                            type="text"
+                            value={cheatSheet.title || ''}
+                            onChange={(e) => setCheatSheet({ ...cheatSheet, title: e.target.value })}
+                            className="w-full text-2xl font-extrabold text-slate-900 border-b border-indigo-400 focus:outline-none bg-indigo-50/40 px-1"
+                          />
+                        ) : (
+                          <h1 className="text-2xl font-extrabold tracking-tight text-slate-900 leading-tight">
+                            {cheatSheet.title || '考前大抄'}
+                          </h1>
+                        )}
+                        {editMode ? (
+                          <input
+                            type="text"
+                            value={cheatSheet.subtitle || ''}
+                            onChange={(e) =>
+                              setCheatSheet({ ...cheatSheet, subtitle: e.target.value })
+                            }
+                            className="w-full text-xs text-slate-600 mt-1 border-b border-indigo-300 focus:outline-none bg-indigo-50/40 px-1"
+                          />
+                        ) : (
+                          <p className="text-xs text-slate-600 mt-1">
+                            {cheatSheet.subtitle || '核心公式與考點速查'}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
+                        <span className="px-2 py-0.5 rounded-full bg-slate-100 border border-slate-200 text-slate-800 text-[11px] font-semibold">
+                          {selectedCourseName}
                         </span>
+                        <span className="px-2 py-0.5 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-700 text-[11px] font-semibold">
+                          {activeModeLabel}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-full bg-slate-100 border border-slate-200 text-slate-600 text-[11px]">
+                          {new Date(cheatSheet.updatedAt || Date.now()).toLocaleDateString('zh-TW')}
+                        </span>
+                      </div>
+                    </header>
+
+                    {/* 內容區塊 */}
+                    <div className="space-y-4">
+                      {(cheatSheet.sections || []).map((section, secIdx) => (
+                        <section key={`${section.heading}-${secIdx}`}>
+                          <h2 className="text-xs font-bold uppercase tracking-wider text-white bg-slate-800 px-2.5 py-1 rounded-sm mb-2">
+                            {section.heading}
+                          </h2>
+                          <div
+                            className={`grid gap-2.5 ${
+                              columns === 3 ? 'grid-cols-3' : 'grid-cols-2'
+                            }`}
+                          >
+                            {(section.items || []).map((item, itemIdx) => (
+                              <div
+                                key={`${item.concept}-${itemIdx}`}
+                                className={`relative rounded-md border p-2.5 text-xs leading-snug break-inside-avoid ${
+                                  Number(item.examHitCount) > 0
+                                    ? 'border-rose-300 bg-rose-50/40'
+                                    : 'border-slate-200 bg-slate-50/60'
+                                }`}
+                              >
+                                <div className="flex items-start justify-between gap-1.5 mb-1">
+                                  <div className="font-bold text-slate-900 text-[12px] leading-tight">
+                                    {editMode ? (
+                                      <input
+                                        type="text"
+                                        value={item.concept || ''}
+                                        onChange={(e) =>
+                                          updateSectionItem(
+                                            secIdx,
+                                            itemIdx,
+                                            'concept',
+                                            e.target.value
+                                          )
+                                        }
+                                        className="w-full border border-indigo-300 rounded px-1 py-0.5 text-[11px] bg-white"
+                                      />
+                                    ) : (
+                                      item.concept
+                                    )}
+                                  </div>
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    {Number(item.examHitCount) > 0 && (
+                                      <span className="px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-bold">
+                                        🔥 考過 {item.examHitCount} 次
+                                      </span>
+                                    )}
+                                    {item.documentTitle && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleOpenSourcePreview(item)}
+                                        title="點擊開啟對應講義頁碼"
+                                        className="px-1.5 py-0.5 rounded bg-indigo-100 hover:bg-indigo-200 text-indigo-800 text-[10px] font-medium cursor-pointer transition"
+                                      >
+                                        📄 {item.documentTitle} · p.{item.pageNumber || 1}
+                                      </button>
+                                    )}
+                                    {editMode && (
+                                      <button
+                                        type="button"
+                                        onClick={() => deleteSectionItem(secIdx, itemIdx)}
+                                        title="刪除此卡片"
+                                        className="px-1.5 py-0.5 rounded bg-rose-100 hover:bg-rose-200 text-rose-700 text-[10px] font-bold cursor-pointer"
+                                      >
+                                        ✕
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+
+                                {editMode ? (
+                                  <textarea
+                                    rows={3}
+                                    value={item.content || ''}
+                                    onChange={(e) =>
+                                      updateSectionItem(secIdx, itemIdx, 'content', e.target.value)
+                                    }
+                                    className="w-full border border-indigo-300 rounded p-1 text-[11px] bg-white text-slate-900 font-mono"
+                                  />
+                                ) : (
+                                  <div className="text-[11px] text-slate-800 cheatsheet-markdown">
+                                    <MarkdownRenderer content={item.content || ''} />
+                                  </div>
+                                )}
+
+                                {(item.tip || editMode) && (
+                                  <div className="mt-1.5 pt-1 border-t border-dashed border-slate-300 text-[10px] text-amber-800 font-medium">
+                                    {editMode ? (
+                                      <input
+                                        type="text"
+                                        placeholder="速記口訣或陷阱..."
+                                        value={item.tip || ''}
+                                        onChange={(e) =>
+                                          updateSectionItem(secIdx, itemIdx, 'tip', e.target.value)
+                                        }
+                                        className="w-full border border-amber-300 rounded px-1 py-0.5 text-[10px] bg-white"
+                                      />
+                                    ) : (
+                                      <>💡 {item.tip}</>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        </section>
                       ))}
                     </div>
-                  </footer>
-                )}
-              </div>
+                  </div>
+
+                  {/* A4 頁尾來源索引表 */}
+                  {sourceIndexList.length > 0 && (
+                    <footer className="mt-6 pt-2.5 border-t border-slate-300 text-[10px] text-slate-600">
+                      <div className="font-bold text-slate-800 mb-1">
+                        📚 本頁大抄來源索引（Source Index）
+                      </div>
+                      <div className="flex flex-wrap gap-x-4 gap-y-1">
+                        {sourceIndexList.map((src) => (
+                          <span key={src.documentId || src.title}>
+                            <strong className="text-slate-800">{src.title}</strong>：p.
+                            {src.pages.length > 0 ? src.pages.join(', ') : '1'}
+                          </span>
+                        ))}
+                      </div>
+                    </footer>
+                  )}
+                </>
+              )}
             </div>
-          )}
+          </div>
         </div>
       </main>
 

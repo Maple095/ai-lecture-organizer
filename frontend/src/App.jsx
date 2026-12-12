@@ -174,6 +174,7 @@ function MainDashboard() {
       {activeView === 'cheatsheet' && (
         <CheatSheetView
           courses={courses}
+          selectedCourseId={selectedCourseId === 'all' ? '' : selectedCourseId}
           onOpenNotebook={(nbId) => {
             setTargetNotebookId(nbId);
             setActiveView('notebooks');
