@@ -169,9 +169,10 @@ export default function RightPreviewDrawer({ previewState, onClose }) {
         });
       }
       const entry = pageMap.get(pNum);
-      entry.totalHits += Number(chunk.exam_hit_count || 0);
       const titles = Array.isArray(chunk.matched_exam_titles) ? chunk.matched_exam_titles : [];
       titles.forEach((t) => entry.matchedExams.add(t));
+      entry.maxChunkHits = Math.max(entry.maxChunkHits || 0, Number(chunk.exam_hit_count || 0));
+      entry.totalHits = entry.matchedExams.size > 0 ? entry.matchedExams.size : entry.maxChunkHits;
       entry.chunks.push(chunk);
     }
     return Array.from(pageMap.values())
@@ -570,27 +571,33 @@ export default function RightPreviewDrawer({ previewState, onClose }) {
                           第 {pageGroup.pageNumber} 頁
                         </span>
                         {isHigh ? (
-                          <span style={{
-                            fontSize: '0.7rem',
-                            fontWeight: 700,
-                            padding: '0.14rem 0.55rem',
-                            borderRadius: '9999px',
-                            backgroundColor: 'rgba(244, 63, 94, 0.16)',
-                            color: '#f43f5e',
-                            border: '1px solid rgba(244, 63, 94, 0.45)',
-                          }}>
+                          <span
+                            title={`曾出現在 ${hits} 份歷屆考卷中（同份考卷重複題型已去重）`}
+                            style={{
+                              fontSize: '0.7rem',
+                              fontWeight: 700,
+                              padding: '0.14rem 0.55rem',
+                              borderRadius: '9999px',
+                              backgroundColor: 'rgba(244, 63, 94, 0.16)',
+                              color: '#f43f5e',
+                              border: '1px solid rgba(244, 63, 94, 0.45)',
+                            }}
+                          >
                             🔥 高頻考點（考過 {hits} 次）
                           </span>
                         ) : isMedium ? (
-                          <span style={{
-                            fontSize: '0.7rem',
-                            fontWeight: 700,
-                            padding: '0.14rem 0.55rem',
-                            borderRadius: '9999px',
-                            backgroundColor: 'rgba(234, 179, 8, 0.18)',
-                            color: '#ca8a04',
-                            border: '1px solid rgba(234, 179, 8, 0.5)',
-                          }}>
+                          <span
+                            title="曾出現在 1 份歷屆考卷中（同份考卷重複題型已去重）"
+                            style={{
+                              fontSize: '0.7rem',
+                              fontWeight: 700,
+                              padding: '0.14rem 0.55rem',
+                              borderRadius: '9999px',
+                              backgroundColor: 'rgba(234, 179, 8, 0.18)',
+                              color: '#ca8a04',
+                              border: '1px solid rgba(234, 179, 8, 0.5)',
+                            }}
+                          >
                             ⚡ 考過 1 次
                           </span>
                         ) : (

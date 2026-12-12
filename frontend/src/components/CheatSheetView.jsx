@@ -711,7 +711,10 @@ export default function CheatSheetView({
                                   </div>
                                   <div className="a4-card-badges">
                                     {Number(item.examHitCount) > 0 && (
-                                      <span className="a4-hit-pill">
+                                      <span
+                                        className="a4-hit-pill"
+                                        title={`曾出現在 ${item.examHitCount} 份歷屆考卷中（同份考卷重複題型已去重）`}
+                                      >
                                         🔥 考過 {item.examHitCount} 次
                                       </span>
                                     )}

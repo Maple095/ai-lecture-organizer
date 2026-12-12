@@ -114,6 +114,7 @@ export async function analyzeExamHeatmap({ userId, courseId = null }) {
     const extracted = extractExamQuestions(row.content);
     for (const q of extracted) {
       questions.push({
+        examDocumentId: row.document_id,
         examTitle: row.original_filename,
         queryText: q,
       });
@@ -140,12 +141,16 @@ export async function analyzeExamHeatmap({ userId, courseId = null }) {
       if (!chunkHitsMap.has(chunk.id)) {
         chunkHitsMap.set(chunk.id, {
           chunk,
-          count: 0,
+          examDocIds: new Set(),
           titles: new Set(),
         });
       }
       const entry = chunkHitsMap.get(chunk.id);
-      entry.count += 1;
+      if (item.examDocumentId) {
+        entry.examDocIds.add(item.examDocumentId);
+      } else if (item.examTitle) {
+        entry.examDocIds.add(item.examTitle);
+      }
       if (item.examTitle) {
         entry.titles.add(item.examTitle);
       }
@@ -153,11 +158,12 @@ export async function analyzeExamHeatmap({ userId, courseId = null }) {
   }
 
   for (const [chunkId, entry] of chunkHitsMap.entries()) {
+    const hitCount = entry.examDocIds.size;
     await query(
       `UPDATE document_chunks
        SET exam_hit_count = $1, matched_exam_titles = $2
        WHERE id = $3 AND user_id = $4;`,
-      [entry.count, Array.from(entry.titles), chunkId, userId]
+      [hitCount, Array.from(entry.titles), chunkId, userId]
     );
   }
 
@@ -197,7 +203,7 @@ export async function analyzeExamHeatmap({ userId, courseId = null }) {
   }));
 
   const topHotChunks = Array.from(chunkHitsMap.values())
-    .sort((a, b) => b.count - a.count)
+    .sort((a, b) => b.examDocIds.size - a.examDocIds.size)
     .slice(0, 10)
     .map((entry) => ({
       chunkId: entry.chunk.id,
@@ -206,7 +212,7 @@ export async function analyzeExamHeatmap({ userId, courseId = null }) {
       chunkIndex: entry.chunk.chunk_index,
       pageNumber: entry.chunk.page_number ?? null,
       content: entry.chunk.content,
-      examHitCount: entry.count,
+      examHitCount: entry.examDocIds.size,
       matchedExamTitles: Array.from(entry.titles),
     }));
 

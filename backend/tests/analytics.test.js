@@ -129,6 +129,80 @@ describe('Analytics Heatmap & Concept Graph API Tests', () => {
     expect(updateCalls).toHaveLength(1);
   });
 
+  test('analyzeHeatmap deduplicates multiple sub-questions from the same exam paper (1 per examDocumentId, 2 across two exams)', async () => {
+    const updateCalls = [];
+    jest.spyOn(pool, 'query').mockImplementation(async (sql, params) => {
+      if (typeof sql === 'string' && sql.includes("doc_category = 'exam'") && sql.includes('FROM documents')) {
+        return {
+          rowCount: 2,
+          rows: [
+            { id: 'exam-doc-a', original_filename: '111期末考.pdf', course_id: 'course-1' },
+            { id: 'exam-doc-b', original_filename: '112期末考.pdf', course_id: 'course-1' },
+          ],
+        };
+      }
+      if (typeof sql === 'string' && sql.includes("COALESCE(doc_category, 'lecture') = 'lecture'") && sql.includes('FROM documents')) {
+        return {
+          rowCount: 1,
+          rows: [{ id: 'lec-doc-1', original_filename: '機率統計.pdf', course_id: 'course-1' }],
+        };
+      }
+      if (typeof sql === 'string' && sql.includes('SET exam_hit_count = 0')) {
+        return { rowCount: 1, rows: [] };
+      }
+      if (typeof sql === 'string' && sql.includes('FROM document_chunks c') && sql.includes('JOIN documents d')) {
+        return {
+          rowCount: 2,
+          rows: [
+            {
+              id: 'exam-chunk-a',
+              document_id: 'exam-doc-a',
+              content: '1. (a) 計算常態分配期望值。\n2. (b) 計算常態分配變異數。\n3. (c) 證明常態分配動差母函數。',
+              original_filename: '111期末考.pdf',
+            },
+            {
+              id: 'exam-chunk-b',
+              document_id: 'exam-doc-b',
+              content: '1. 請計算標準常態分配的期望值與變異數。',
+              original_filename: '112期末考.pdf',
+            },
+          ],
+        };
+      }
+      if (typeof sql === 'string' && sql.includes('SET exam_hit_count = $1, matched_exam_titles = $2')) {
+        updateCalls.push(params);
+        return { rowCount: 1, rows: [] };
+      }
+      if (typeof sql === 'string' && sql.includes('SELECT id, document_id') && sql.includes('FROM document_chunks')) {
+        return {
+          rowCount: 1,
+          rows: [{ id: 'lec-chunk-normal', document_id: 'lec-doc-1' }],
+        };
+      }
+      return { rowCount: 0, rows: [] };
+    });
+
+    jest.spyOn(searchService, 'searchChunks').mockResolvedValue([
+      {
+        id: 'lec-chunk-normal',
+        document_id: 'lec-doc-1',
+        chunk_index: 0,
+        page_number: 5,
+        original_filename: '機率統計.pdf',
+        content: '常態分配期望值與變異數。',
+      },
+    ]);
+
+    const res = await request(authApp)
+      .post('/api/analytics/heatmap/analyze')
+      .send({ courseId: 'course-1' });
+
+    expect(res.status).toBe(200);
+    expect(res.body.data.totalQuestions).toBe(4);
+    expect(res.body.data.topHotChunks[0].examHitCount).toBe(2);
+    expect(res.body.data.topHotChunks[0].matchedExamTitles).toEqual(['111期末考.pdf', '112期末考.pdf']);
+  });
+
   test('GET /api/analytics/heatmap/document/:documentId returns chunk heatmap data and 404 when missing', async () => {
     jest.spyOn(pool, 'query').mockImplementation(async (sql, params) => {
       if (typeof sql === 'string' && sql.includes('FROM documents') && params[0] === 'missing-doc') {
