@@ -46,6 +46,77 @@ export function formatSourceSnippet(rawText) {
   return result.trim();
 }
 
+function computePdfHighlightBoxes(textContent, cssViewport, rawSource) {
+  const items = Array.isArray(textContent?.items) ? textContent.items : [];
+  const hasTextLayer = items.some((it) => it && typeof it.str === 'string' && it.str.trim().length > 0);
+  const matchedIndices = new Set();
+
+  if (hasTextLayer && rawSource && rawSource.trim().length > 0) {
+    const cleanSource = rawSource
+      .replace(/\[(?:第\s*\d+\s*頁|投影片\s*\d+)\]/g, ' ')
+      .replace(/[$\\{}]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+
+    let normPage = '';
+    const charToItemIdx = [];
+    items.forEach((it, idx) => {
+      const s = String(it?.str || '').replace(/\s+/g, '').toLowerCase();
+      for (let k = 0; k < s.length; k += 1) {
+        normPage += s[k];
+        charToItemIdx.push(idx);
+      }
+    });
+
+    const compactSource = cleanSource.replace(/\s+/g, '');
+    const winLen = Math.min(18, Math.max(8, Math.floor(compactSource.length * 0.4)));
+    if (compactSource.length >= 6 && normPage.length >= 6) {
+      for (let pos = 0; pos <= compactSource.length - winLen; pos += 6) {
+        const probe = compactSource.slice(pos, pos + winLen);
+        const hitIdx = normPage.indexOf(probe);
+        if (hitIdx !== -1) {
+          for (let c = hitIdx; c < hitIdx + probe.length && c < charToItemIdx.length; c += 1) {
+            matchedIndices.add(charToItemIdx[c]);
+          }
+        }
+      }
+    }
+
+    if (matchedIndices.size < 2) {
+      const tokens = cleanSource
+        .split(/[\s,.;:!?，。；：！？、()[\]]+/)
+        .map((t) => t.trim())
+        .filter((t) => t.length >= 2)
+        .slice(0, 14);
+      items.forEach((it, idx) => {
+        const itemLow = String(it?.str || '').toLowerCase();
+        if (!itemLow.trim()) return;
+        if (tokens.some((tok) => itemLow.includes(tok))) {
+          matchedIndices.add(idx);
+        }
+      });
+    }
+  }
+
+  const highlights = [];
+  Array.from(matchedIndices)
+    .sort((a, b) => a - b)
+    .forEach((idx) => {
+      const item = items[idx];
+      if (!item || !item.transform || !String(item.str || '').trim()) return;
+      const tx = pdfjsLib.Util.transform(cssViewport.transform, item.transform);
+      const fontHeight = Math.max(10, Math.hypot(tx[2], tx[3]) || ((item.height || 12) * cssViewport.scale));
+      const left = Math.max(0, tx[4]);
+      const top = Math.max(0, tx[5] - fontHeight * 0.85);
+      const width = Math.max(8, (item.width || 0) * cssViewport.scale);
+      const height = fontHeight * 1.18;
+      highlights.push({ left, top, width, height });
+    });
+
+  return { hasTextLayer, highlights };
+}
+
 function extractHighlightTerms(queryText) {
   if (!queryText || typeof queryText !== 'string') return [];
   const rawTerms = queryText
@@ -106,10 +177,16 @@ export default function RightPreviewDrawer({ previewState, onClose }) {
   const [pdfZoom, setPdfZoom] = useState(1);
   const [pdfPageState, setPdfPageState] = useState({ status: 'idle', error: '', isScanned: false, width: 0, height: 0, highlights: [] });
   const [nonPdfText, setNonPdfText] = useState({ loading: false, text: '' });
+  const [lightboxOpen, setLightboxOpen] = useState(false);
+  const [lightboxZoom, setLightboxZoom] = useState(1.5);
+  const [lightboxPdfState, setLightboxPdfState] = useState({ status: 'idle', error: '', isScanned: false, width: 0, height: 0, highlights: [] });
   const videoRef = useRef(null);
   const pdfCanvasRef = useRef(null);
   const pdfScrollRef = useRef(null);
   const firstHighlightRef = useRef(null);
+  const lightboxCanvasRef = useRef(null);
+  const lightboxScrollRef = useRef(null);
+  const lightboxFirstHighlightRef = useRef(null);
 
   const documentId = previewState?.documentId;
   const filename = previewState?.filename || previewState?.title;
@@ -370,76 +447,8 @@ export default function RightPreviewDrawer({ previewState, onClose }) {
         const textContent = await page.getTextContent();
         if (cancelled) return;
 
-        const items = Array.isArray(textContent?.items) ? textContent.items : [];
-        const hasTextLayer = items.some((it) => it && typeof it.str === 'string' && it.str.trim().length > 0);
-
-        const matchedIndices = new Set();
         const rawSource = [snippet, previewState?.highlightQuery].filter(Boolean).join(' ');
-        if (hasTextLayer && rawSource.trim().length > 0) {
-          const cleanSource = rawSource
-            .replace(/\[(?:第\s*\d+\s*頁|投影片\s*\d+)\]/g, ' ')
-            .replace(/[$\\{}]/g, ' ')
-            .replace(/\s+/g, ' ')
-            .trim()
-            .toLowerCase();
-
-          // 建立頁面正規化字串與字元 -> item 索引對照
-          let normPage = '';
-          const charToItemIdx = [];
-          items.forEach((it, idx) => {
-            const s = String(it?.str || '').replace(/\s+/g, '').toLowerCase();
-            for (let k = 0; k < s.length; k += 1) {
-              normPage += s[k];
-              charToItemIdx.push(idx);
-            }
-          });
-
-          const compactSource = cleanSource.replace(/\s+/g, '');
-          // 1. 滑動視窗子字串比對（精準命中原文段落）
-          const winLen = Math.min(18, Math.max(8, Math.floor(compactSource.length * 0.4)));
-          if (compactSource.length >= 6 && normPage.length >= 6) {
-            for (let pos = 0; pos <= compactSource.length - winLen; pos += 6) {
-              const probe = compactSource.slice(pos, pos + winLen);
-              const hitIdx = normPage.indexOf(probe);
-              if (hitIdx !== -1) {
-                for (let c = hitIdx; c < hitIdx + probe.length && c < charToItemIdx.length; c += 1) {
-                  matchedIndices.add(charToItemIdx[c]);
-                }
-              }
-            }
-          }
-
-          // 2. 若片段經 AI 改寫或公式斷裂，改以關鍵詞重疊比對
-          if (matchedIndices.size < 2) {
-            const tokens = cleanSource
-              .split(/[\s,.;:!?，。；：！？、()[\]]+/)
-              .map((t) => t.trim())
-              .filter((t) => t.length >= 2)
-              .slice(0, 14);
-            items.forEach((it, idx) => {
-              const itemLow = String(it?.str || '').toLowerCase();
-              if (!itemLow.trim()) return;
-              if (tokens.some((tok) => itemLow.includes(tok))) {
-                matchedIndices.add(idx);
-              }
-            });
-          }
-        }
-
-        const highlights = [];
-        Array.from(matchedIndices)
-          .sort((a, b) => a - b)
-          .forEach((idx) => {
-            const item = items[idx];
-            if (!item || !item.transform || !String(item.str || '').trim()) return;
-            const tx = pdfjsLib.Util.transform(cssViewport.transform, item.transform);
-            const fontHeight = Math.max(10, Math.hypot(tx[2], tx[3]) || ((item.height || 12) * cssViewport.scale));
-            const left = Math.max(0, tx[4]);
-            const top = Math.max(0, tx[5] - fontHeight * 0.85);
-            const width = Math.max(8, (item.width || 0) * cssViewport.scale);
-            const height = fontHeight * 1.18;
-            highlights.push({ left, top, width, height });
-          });
+        const { hasTextLayer, highlights } = computePdfHighlightBoxes(textContent, cssViewport, rawSource);
 
         setPdfPageState({
           status: 'ready',
@@ -481,6 +490,128 @@ export default function RightPreviewDrawer({ previewState, onClose }) {
       firstHighlightRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
   }, [pdfPageState.status, pdfPageState.highlights]);
+
+  // 燈箱全螢幕高 DPI PDF 渲染 ＋ 原位螢光高亮
+  useEffect(() => {
+    if (!lightboxOpen || !isPdf || !documentId || !basePreviewUrl) return;
+    let cancelled = false;
+    let renderTask = null;
+
+    async function renderLightboxPdf() {
+      try {
+        setLightboxPdfState((prev) => ({ ...prev, status: 'loading', error: '' }));
+        const pdfDoc = await getCachedPdfDocument(basePreviewUrl);
+        if (cancelled) return;
+
+        const safePage = Math.min(Math.max(1, targetSinglePage), pdfDoc.numPages);
+        const page = await pdfDoc.getPage(safePage);
+        if (cancelled || !lightboxCanvasRef.current) return;
+
+        const baseWidth = Math.min(760, Math.max(460, (window.innerWidth || 1200) * 0.56));
+        const unscaledViewport = page.getViewport({ scale: 1 });
+        const cssScale = (baseWidth / unscaledViewport.width) * lightboxZoom;
+        const cssViewport = page.getViewport({ scale: cssScale });
+        const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+        const renderViewport = page.getViewport({ scale: cssScale * dpr });
+
+        const canvas = lightboxCanvasRef.current;
+        const ctx = canvas.getContext('2d');
+        canvas.width = Math.floor(renderViewport.width);
+        canvas.height = Math.floor(renderViewport.height);
+        canvas.style.width = `${Math.floor(cssViewport.width)}px`;
+        canvas.style.height = `${Math.floor(cssViewport.height)}px`;
+
+        renderTask = page.render({ canvasContext: ctx, viewport: renderViewport });
+        await renderTask.promise;
+        if (cancelled) return;
+
+        const textContent = await page.getTextContent();
+        if (cancelled) return;
+
+        const rawSource = [snippet, previewState?.highlightQuery].filter(Boolean).join(' ');
+        const { hasTextLayer, highlights } = computePdfHighlightBoxes(textContent, cssViewport, rawSource);
+
+        setLightboxPdfState({
+          status: 'ready',
+          error: '',
+          isScanned: !hasTextLayer,
+          width: Math.floor(cssViewport.width),
+          height: Math.floor(cssViewport.height),
+          highlights,
+        });
+      } catch (err) {
+        if (err?.name === 'RenderingCancelledException' || cancelled) return;
+        setLightboxPdfState({
+          status: 'error',
+          error: err?.message || '燈箱 PDF 渲染失敗',
+          isScanned: false,
+          width: 0,
+          height: 0,
+          highlights: [],
+        });
+      }
+    }
+
+    renderLightboxPdf();
+    return () => {
+      cancelled = true;
+      if (renderTask) {
+        try {
+          renderTask.cancel();
+        } catch {
+          // ignore
+        }
+      }
+    };
+  }, [lightboxOpen, isPdf, documentId, basePreviewUrl, targetSinglePage, lightboxZoom, snippet, previewState?.highlightQuery]);
+
+  // 燈箱自動對焦第一個高亮框
+  useEffect(() => {
+    if (lightboxOpen && lightboxPdfState.status === 'ready' && lightboxPdfState.highlights.length > 0 && lightboxFirstHighlightRef.current) {
+      lightboxFirstHighlightRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [lightboxOpen, lightboxPdfState.status, lightboxPdfState.highlights]);
+
+  // 燈箱鍵盤快捷鍵（Esc 關閉、Ctrl +/-/0 縮放）與 Ctrl+滾輪縮放
+  useEffect(() => {
+    if (!lightboxOpen) return;
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setLightboxOpen(false);
+        return;
+      }
+      if (e.ctrlKey || e.metaKey) {
+        if (e.key === '=' || e.key === '+' || e.code === 'NumpadAdd') {
+          e.preventDefault();
+          setLightboxZoom((z) => Math.min(2.5, Math.round((z + 0.25) * 100) / 100));
+        } else if (e.key === '-' || e.code === 'NumpadSubtract') {
+          e.preventDefault();
+          setLightboxZoom((z) => Math.max(0.75, Math.round((z - 0.25) * 100) / 100));
+        } else if (e.key === '0' || e.code === 'Numpad0') {
+          e.preventDefault();
+          setLightboxZoom(1);
+        }
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [lightboxOpen]);
+
+  useEffect(() => {
+    if (!lightboxOpen || !lightboxScrollRef.current) return;
+    const el = lightboxScrollRef.current;
+    const handleWheel = (e) => {
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        const delta = e.deltaY < 0 ? 0.15 : -0.15;
+        setLightboxZoom((z) => Math.min(2.5, Math.max(0.75, Math.round((z + delta) * 100) / 100)));
+      }
+    };
+    el.addEventListener('wheel', handleWheel, { passive: false });
+    return () => el.removeEventListener('wheel', handleWheel);
+  }, [lightboxOpen]);
 
   // 非 PDF 文件（DOCX / TXT / MD / PPTX）僅載入該被引用單頁內容
   useEffect(() => {
@@ -1163,6 +1294,8 @@ export default function RightPreviewDrawer({ previewState, onClose }) {
           )}
 
           <div
+            onClick={() => setLightboxOpen(true)}
+            title="點擊全螢幕放大檢視"
             style={{
               position: 'relative',
               width: pdfPageState.width ? `${pdfPageState.width}px` : 'auto',
@@ -1172,8 +1305,34 @@ export default function RightPreviewDrawer({ previewState, onClose }) {
               overflow: 'hidden',
               backgroundColor: '#ffffff',
               flexShrink: 0,
+              cursor: 'zoom-in',
             }}
           >
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setLightboxOpen(true);
+              }}
+              style={{
+                position: 'absolute',
+                top: '8px',
+                right: '8px',
+                zIndex: 5,
+                padding: '0.28rem 0.6rem',
+                borderRadius: '9999px',
+                border: '1px solid rgba(255,255,255,0.35)',
+                backgroundColor: 'rgba(15, 23, 42, 0.78)',
+                color: '#f8fafc',
+                fontSize: '0.72rem',
+                fontWeight: 600,
+                cursor: 'pointer',
+                backdropFilter: 'blur(4px)',
+              }}
+              title="全螢幕放大檢視"
+            >
+              🔍 放大檢視
+            </button>
             <canvas ref={pdfCanvasRef} style={{ display: 'block' }} />
             <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}>
               {pdfPageState.highlights.map((box, idx) => (
@@ -1206,11 +1365,36 @@ export default function RightPreviewDrawer({ previewState, onClose }) {
           justifyContent: 'center',
           alignItems: 'flex-start',
         }}>
-          <img
-            src={basePreviewUrl}
-            alt={filename || '圖片預覽'}
-            style={{ maxWidth: '100%', borderRadius: '8px', boxShadow: '0 8px 24px rgba(0,0,0,0.25)' }}
-          />
+          <div style={{ position: 'relative', cursor: 'zoom-in' }} onClick={() => setLightboxOpen(true)}>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setLightboxOpen(true);
+              }}
+              style={{
+                position: 'absolute',
+                top: '8px',
+                right: '8px',
+                zIndex: 5,
+                padding: '0.28rem 0.6rem',
+                borderRadius: '9999px',
+                border: '1px solid rgba(255,255,255,0.35)',
+                backgroundColor: 'rgba(15, 23, 42, 0.78)',
+                color: '#f8fafc',
+                fontSize: '0.72rem',
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              🔍 放大檢視
+            </button>
+            <img
+              src={basePreviewUrl}
+              alt={filename || '圖片預覽'}
+              style={{ maxWidth: '100%', borderRadius: '8px', boxShadow: '0 8px 24px rgba(0,0,0,0.25)' }}
+            />
+          </div>
         </div>
       ) : (
         <div style={{
@@ -1220,16 +1404,44 @@ export default function RightPreviewDrawer({ previewState, onClose }) {
           backgroundColor: 'var(--bg-color)',
           padding: '1rem',
         }}>
-          <div style={{
-            padding: '0.85rem 1rem',
-            borderRadius: '10px',
-            backgroundColor: 'var(--surface-color)',
-            border: '1px solid var(--border-color)',
-            fontSize: '0.84rem',
-            lineHeight: 1.72,
-            color: 'var(--text-main)',
-            whiteSpace: 'pre-wrap',
-          }}>
+          <div
+            onClick={() => setLightboxOpen(true)}
+            title="點擊全螢幕放大檢視"
+            style={{
+              position: 'relative',
+              padding: '2.2rem 1rem 0.95rem 1rem',
+              borderRadius: '10px',
+              backgroundColor: 'var(--surface-color)',
+              border: '1px solid var(--border-color)',
+              fontSize: '0.84rem',
+              lineHeight: 1.72,
+              color: 'var(--text-main)',
+              whiteSpace: 'pre-wrap',
+              cursor: 'zoom-in',
+            }}
+          >
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setLightboxOpen(true);
+              }}
+              style={{
+                position: 'absolute',
+                top: '8px',
+                right: '8px',
+                padding: '0.22rem 0.55rem',
+                borderRadius: '9999px',
+                border: '1px solid var(--border-color)',
+                backgroundColor: 'var(--surface-muted)',
+                color: 'var(--text-main)',
+                fontSize: '0.7rem',
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              🔍 放大檢視
+            </button>
             {nonPdfText.loading ? (
               <span style={{ color: 'var(--text-muted)' }}>⏳ 載入第 {targetSinglePage} 頁內容中...</span>
             ) : nonPdfText.text ? (
@@ -1239,6 +1451,233 @@ export default function RightPreviewDrawer({ previewState, onClose }) {
               )
             ) : (
               <span style={{ color: 'var(--text-muted)' }}>暫無第 {targetSinglePage} 頁可顯示內容</span>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* 全螢幕放大檢視燈箱（Lightbox） */}
+      {lightboxOpen && (
+        <div
+          onClick={() => setLightboxOpen(false)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 1000,
+            backgroundColor: 'rgba(2, 6, 23, 0.92)',
+            backdropFilter: 'blur(6px)',
+            display: 'flex',
+            flexDirection: 'column',
+          }}
+        >
+          {/* 燈箱頂部工具列 */}
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              height: '56px',
+              flexShrink: 0,
+              padding: '0 20px',
+              borderBottom: '1px solid rgba(148, 163, 184, 0.2)',
+              backgroundColor: 'rgba(15, 23, 42, 0.95)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '12px',
+              color: '#f1f5f9',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
+              <span style={{ fontSize: '0.9rem', fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                📖 {filename || '講義放大檢視'}
+              </span>
+              {pageNum && (
+                <span style={{
+                  padding: '2px 8px',
+                  borderRadius: '9999px',
+                  backgroundColor: 'rgba(99, 102, 241, 0.25)',
+                  border: '1px solid rgba(129, 140, 248, 0.5)',
+                  color: '#c7d2fe',
+                  fontSize: '0.74rem',
+                  fontWeight: 700,
+                  flexShrink: 0,
+                }}>
+                  第 {targetSinglePage} {isPptx ? '張投影片' : '頁'}
+                </span>
+              )}
+              {citedPages.length > 1 && citedPages.map((cp) => {
+                const active = Number(cp.pageNumber) === Number(targetSinglePage);
+                return (
+                  <button
+                    key={cp.pageNumber}
+                    type="button"
+                    onClick={() => {
+                      setOverridePageNum(cp.pageNumber);
+                      setOverrideSnippet(cp.snippet || '');
+                    }}
+                    style={{
+                      fontSize: '0.72rem',
+                      fontWeight: active ? 700 : 500,
+                      padding: '2px 8px',
+                      borderRadius: '6px',
+                      border: active ? '1px solid #818cf8' : '1px solid rgba(148, 163, 184, 0.3)',
+                      backgroundColor: active ? '#4f46e5' : 'rgba(30, 41, 59, 0.8)',
+                      color: active ? '#ffffff' : '#cbd5e1',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    p.{cp.pageNumber}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexShrink: 0 }}>
+              {isPdf && (
+                <>
+                  <span style={{ fontSize: '0.72rem', color: '#94a3b8' }}>
+                    Ctrl + +/-/0 · Ctrl+滾輪 · Esc 關閉
+                  </span>
+                  <div style={{
+                    display: 'inline-flex',
+                    gap: '3px',
+                    padding: '3px',
+                    borderRadius: '8px',
+                    backgroundColor: 'rgba(30, 41, 59, 0.9)',
+                    border: '1px solid rgba(148, 163, 184, 0.25)',
+                  }}>
+                    {[1, 1.25, 1.5, 2].map((z) => (
+                      <button
+                        key={z}
+                        type="button"
+                        onClick={() => setLightboxZoom(z)}
+                        style={{
+                          padding: '4px 9px',
+                          borderRadius: '6px',
+                          border: 'none',
+                          backgroundColor: Math.abs(lightboxZoom - z) < 0.05 ? '#4f46e5' : 'transparent',
+                          color: Math.abs(lightboxZoom - z) < 0.05 ? '#ffffff' : '#cbd5e1',
+                          fontSize: '0.75rem',
+                          fontWeight: 600,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {Math.round(z * 100)}%
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => setLightboxOpen(false)}
+                style={{
+                  padding: '6px 12px',
+                  borderRadius: '8px',
+                  border: '1px solid rgba(148, 163, 184, 0.3)',
+                  backgroundColor: 'rgba(30, 41, 59, 0.9)',
+                  color: '#f8fafc',
+                  fontSize: '0.78rem',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                ✕ 關閉
+              </button>
+            </div>
+          </div>
+
+          {/* 燈箱內容捲動區 */}
+          <div
+            ref={lightboxScrollRef}
+            style={{
+              flex: 1,
+              overflow: 'auto',
+              padding: '28px',
+              display: 'flex',
+              justifyContent: 'center',
+              alignItems: 'flex-start',
+            }}
+          >
+            {isPdf ? (
+              <div
+                onClick={(e) => e.stopPropagation()}
+                style={{
+                  position: 'relative',
+                  width: lightboxPdfState.width ? `${lightboxPdfState.width}px` : 'auto',
+                  height: lightboxPdfState.height ? `${lightboxPdfState.height}px` : 'auto',
+                  backgroundColor: '#ffffff',
+                  borderRadius: '6px',
+                  boxShadow: '0 24px 64px rgba(0, 0, 0, 0.65)',
+                  overflow: 'hidden',
+                  flexShrink: 0,
+                }}
+              >
+                {lightboxPdfState.status === 'loading' && (
+                  <div style={{
+                    position: 'absolute',
+                    top: '12px',
+                    left: '50%',
+                    transform: 'translateX(-50%)',
+                    zIndex: 6,
+                    padding: '4px 12px',
+                    borderRadius: '9999px',
+                    backgroundColor: 'rgba(15, 23, 42, 0.85)',
+                    color: '#f8fafc',
+                    fontSize: '0.75rem',
+                  }}>
+                    ⏳ 高解析度渲染中...
+                  </div>
+                )}
+                <canvas ref={lightboxCanvasRef} style={{ display: 'block' }} />
+                <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}>
+                  {lightboxPdfState.highlights.map((box, idx) => (
+                    <div
+                      key={idx}
+                      ref={idx === 0 ? lightboxFirstHighlightRef : null}
+                      style={{
+                        position: 'absolute',
+                        left: `${box.left}px`,
+                        top: `${box.top}px`,
+                        width: `${box.width}px`,
+                        height: `${box.height}px`,
+                        background: 'rgba(250, 204, 21, 0.38)',
+                        borderBottom: '2px solid rgba(234, 179, 8, 0.8)',
+                        borderRadius: '2px',
+                      }}
+                    />
+                  ))}
+                </div>
+              </div>
+            ) : isImage ? (
+              <img
+                onClick={(e) => e.stopPropagation()}
+                src={basePreviewUrl}
+                alt={filename || '圖片放大檢視'}
+                style={{ maxWidth: '92vw', maxHeight: '86vh', borderRadius: '8px', boxShadow: '0 24px 64px rgba(0,0,0,0.65)' }}
+              />
+            ) : (
+              <div
+                onClick={(e) => e.stopPropagation()}
+                style={{
+                  maxWidth: '820px',
+                  width: '100%',
+                  padding: '28px 32px',
+                  borderRadius: '12px',
+                  backgroundColor: '#ffffff',
+                  color: '#0f172a',
+                  fontSize: '1rem',
+                  lineHeight: 1.85,
+                  whiteSpace: 'pre-wrap',
+                  boxShadow: '0 24px 64px rgba(0,0,0,0.65)',
+                }}
+              >
+                {nonPdfText.text
+                  ? renderHighlightedSnippet(
+                      formatSourceSnippet(nonPdfText.text),
+                      previewState?.highlightQuery || snippet
+                    )
+                  : '暫無內容'}
+              </div>
             )}
           </div>
         </div>
