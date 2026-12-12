@@ -241,6 +241,19 @@ CREATE INDEX IF NOT EXISTS "idx_notebook_pages_notebook_id" ON "notebook_pages"(
 ALTER TABLE "notebook_pages" ADD COLUMN IF NOT EXISTS "background_doc_id" uuid REFERENCES "documents"("id") ON DELETE SET NULL;
 ALTER TABLE "notebook_pages" ADD COLUMN IF NOT EXISTS "background_page_number" integer;
 ALTER TABLE "notebook_pages" ADD COLUMN IF NOT EXISTS "background_image_url" text;
+
+-- 考前大抄 (A4 考前急救單) 資料表
+CREATE TABLE IF NOT EXISTS "cheat_sheets" (
+  "id" uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  "user_id" uuid NOT NULL REFERENCES "users"("id") ON DELETE CASCADE,
+  "course_id" uuid REFERENCES "courses"("id") ON DELETE CASCADE,
+  "title" varchar(255) NOT NULL,
+  "subtitle" text DEFAULT '',
+  "focus_mode" varchar(30) NOT NULL DEFAULT 'comprehensive',
+  "sections_json" jsonb NOT NULL DEFAULT '[]'::jsonb,
+  "updated_at" timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS "idx_cheat_sheets_user_course" ON "cheat_sheets"("user_id", "course_id");
 `;
 
 export async function runMigration() {

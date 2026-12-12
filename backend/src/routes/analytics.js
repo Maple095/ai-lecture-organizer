@@ -9,6 +9,11 @@ import {
   buildConceptGraph,
   getConceptGraph,
 } from '../services/graphService.js';
+import {
+  generateCheatSheet,
+  getCheatSheet,
+  saveCheatSheet,
+} from '../services/cheatSheetService.js';
 import { successResponse, errorResponse } from '../utils/response.js';
 
 const router = Router();
@@ -116,6 +121,77 @@ router.get('/graph', async (req, res, next) => {
       courseId: req.query.courseId || null,
     });
     return successResponse(res, result, 200);
+  } catch (err) {
+    return handleAnalyticsError(res, err, next);
+  }
+});
+
+/**
+ * @route POST /api/analytics/cheatsheet/generate
+ * @desc 生成結構化 A4 考前大抄（支援重點模式、考點加權與單頁濃縮）
+ */
+router.post('/cheatsheet/generate', async (req, res, next) => {
+  try {
+    const {
+      courseId,
+      documentIds,
+      focusMode,
+      prioritizeExamHits,
+      condenseToOnePage,
+      apiKey,
+      baseUrl,
+      model,
+    } = req.body || {};
+
+    const result = await generateCheatSheet({
+      userId: req.user.id,
+      courseId: courseId || null,
+      documentIds: documentIds || null,
+      focusMode: focusMode || 'comprehensive',
+      prioritizeExamHits: prioritizeExamHits !== false,
+      condenseToOnePage: Boolean(condenseToOnePage),
+      apiKey,
+      baseUrl,
+      model,
+    });
+    return successResponse(res, result, 200, '考前大抄生成完成');
+  } catch (err) {
+    return handleAnalyticsError(res, err, next);
+  }
+});
+
+/**
+ * @route GET /api/analytics/cheatsheet
+ * @desc 讀取使用者已儲存的最新考前大抄
+ */
+router.get('/cheatsheet', async (req, res, next) => {
+  try {
+    const result = await getCheatSheet({
+      userId: req.user.id,
+      courseId: req.query.courseId || null,
+    });
+    return successResponse(res, result, 200);
+  } catch (err) {
+    return handleAnalyticsError(res, err, next);
+  }
+});
+
+/**
+ * @route POST /api/analytics/cheatsheet/save
+ * @desc 儲存使用者編輯或精簡後的考前大抄
+ */
+router.post('/cheatsheet/save', async (req, res, next) => {
+  try {
+    const { courseId, title, subtitle, focusMode, sections } = req.body || {};
+    const result = await saveCheatSheet({
+      userId: req.user.id,
+      courseId: courseId || null,
+      title,
+      subtitle,
+      focusMode,
+      sections,
+    });
+    return successResponse(res, result, 200, '已儲存考前大抄');
   } catch (err) {
     return handleAnalyticsError(res, err, next);
   }

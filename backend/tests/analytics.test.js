@@ -361,4 +361,166 @@ describe('Analytics Heatmap & Concept Graph API Tests', () => {
     expect(spy).toHaveBeenCalledTimes(2);
     expect(spy.mock.calls[1][0].temperature).toBe(0.2);
   });
+
+  test('POST /api/analytics/cheatsheet/generate generates and saves structured cheat sheet', async () => {
+    const mockCheatSheet = {
+      title: '機率與統計考前大抄',
+      subtitle: '核心公式與高頻考點總整理',
+      sections: [
+        {
+          heading: '假設檢定',
+          type: 'cards',
+          items: [
+            {
+              concept: '型一錯誤與顯著水準',
+              content: '拒絕真實的 $H_0$ 之機率，記為 $\\alpha \\neq 0$。',
+              tip: '口訣：棄真為型一',
+              documentId: 'doc-lec-1',
+              documentTitle: 'ch1-probStat.pdf',
+              pageNumber: 3,
+              examHitCount: 2,
+            },
+          ],
+        },
+      ],
+    };
+
+    jest.spyOn(pool, 'query').mockImplementation(async (sql) => {
+      if (typeof sql === 'string' && sql.includes('FROM document_chunks c')) {
+        return {
+          rowCount: 1,
+          rows: [
+            {
+              chunk_id: 'chunk-cs-1',
+              document_id: 'doc-lec-1',
+              document_title: 'ch1-probStat.pdf',
+              page_number: 3,
+              content: 'Type I error alpha',
+              exam_hit_count: 2,
+            },
+          ],
+        };
+      }
+      if (typeof sql === 'string' && sql.includes('SELECT id FROM cheat_sheets')) {
+        return { rowCount: 0, rows: [] };
+      }
+      if (typeof sql === 'string' && sql.includes('INSERT INTO cheat_sheets')) {
+        return {
+          rowCount: 1,
+          rows: [
+            {
+              id: 'cs-1',
+              user_id: mockUserId,
+              course_id: 'course-1',
+              title: mockCheatSheet.title,
+              subtitle: mockCheatSheet.subtitle,
+              focus_mode: 'comprehensive',
+              sections_json: mockCheatSheet.sections,
+              updated_at: '2026-12-12T00:00:00Z',
+            },
+          ],
+        };
+      }
+      return { rowCount: 0, rows: [] };
+    });
+
+    jest.spyOn(AiProviderAdapter.prototype, 'generateChatCompletion').mockResolvedValueOnce({
+      model: 'gemini-3.8-flash',
+      content: JSON.stringify(mockCheatSheet),
+    });
+
+    const res = await request(authApp)
+      .post('/api/analytics/cheatsheet/generate')
+      .send({
+        courseId: 'course-1',
+        focusMode: 'comprehensive',
+        prioritizeExamHits: true,
+        condenseToOnePage: false,
+        apiKey: 'test-key',
+      });
+
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(true);
+    expect(res.body.data.id).toBe('cs-1');
+    expect(res.body.data.title).toBe('機率與統計考前大抄');
+    expect(res.body.data.sections[0].items[0].pageNumber).toBe(3);
+  });
+
+  test('GET /api/analytics/cheatsheet & POST /api/analytics/cheatsheet/save', async () => {
+    const savedSections = [
+      {
+        heading: '常態分配',
+        type: 'cards',
+        items: [
+          {
+            concept: 'Z 分數',
+            content: '$Z = \\frac{X - \\mu}{\\sigma}$',
+            tip: '標準化公式',
+            documentId: 'doc-1',
+            documentTitle: 'ch2.pdf',
+            pageNumber: 5,
+            examHitCount: 1,
+          },
+        ],
+      },
+    ];
+
+    jest.spyOn(pool, 'query').mockImplementation(async (sql) => {
+      if (typeof sql === 'string' && sql.includes('SELECT id FROM cheat_sheets')) {
+        return { rowCount: 1, rows: [{ id: 'cs-existing' }] };
+      }
+      if (typeof sql === 'string' && sql.includes('UPDATE cheat_sheets')) {
+        return {
+          rowCount: 1,
+          rows: [
+            {
+              id: 'cs-existing',
+              user_id: mockUserId,
+              course_id: null,
+              title: '自訂大抄',
+              subtitle: '考前精簡版',
+              focus_mode: 'formulas',
+              sections_json: savedSections,
+              updated_at: '2026-12-12T01:00:00Z',
+            },
+          ],
+        };
+      }
+      if (typeof sql === 'string' && sql.includes('FROM cheat_sheets')) {
+        return {
+          rowCount: 1,
+          rows: [
+            {
+              id: 'cs-existing',
+              user_id: mockUserId,
+              course_id: null,
+              title: '自訂大抄',
+              subtitle: '考前精簡版',
+              focus_mode: 'formulas',
+              sections_json: savedSections,
+              updated_at: '2026-12-12T01:00:00Z',
+            },
+          ],
+        };
+      }
+      return { rowCount: 0, rows: [] };
+    });
+
+    const saveRes = await request(authApp)
+      .post('/api/analytics/cheatsheet/save')
+      .send({
+        title: '自訂大抄',
+        subtitle: '考前精簡版',
+        focusMode: 'formulas',
+        sections: savedSections,
+      });
+
+    expect(saveRes.status).toBe(200);
+    expect(saveRes.body.data.id).toBe('cs-existing');
+
+    const getRes = await request(authApp).get('/api/analytics/cheatsheet');
+    expect(getRes.status).toBe(200);
+    expect(getRes.body.data.title).toBe('自訂大抄');
+    expect(getRes.body.data.sections).toHaveLength(1);
+  });
 });

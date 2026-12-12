@@ -10,7 +10,7 @@ import DocumentList from './components/DocumentList';
 import SearchPanel from './components/SearchPanel';
 import AiChatPanel from './components/AiChatPanel';
 import StudyToolsPanel from './components/StudyToolsPanel';
-import ConceptGraphView from './components/ConceptGraphView';
+import CheatSheetView from './components/CheatSheetView';
 import NotebookWorkspace from './components/NotebookWorkspace';
 import AiSettingsModal, { readStoredAiSettings } from './components/AiSettingsModal';
 
@@ -87,7 +87,7 @@ function MainDashboard() {
   }
 
   return (
-    <Layout fullWidth={activeView === 'workspace' || activeView === 'graph' || activeView === 'study' || activeView === 'notebooks'} headerProps={headerProps}>
+    <Layout fullWidth={activeView === 'workspace' || activeView === 'cheatsheet' || activeView === 'study' || activeView === 'notebooks'} headerProps={headerProps}>
       {/* 手機版模式切換條 */}
       <div
         className="mobile-view-bar"
@@ -108,8 +108,8 @@ function MainDashboard() {
         <button type="button" className={activeView === 'study' ? 'primary' : 'secondary'} onClick={() => setActiveView('study')} style={{ flex: 1, fontSize: '0.78rem', padding: '0.35rem' }}>
           📝 筆記測驗
         </button>
-        <button type="button" className={activeView === 'graph' ? 'primary' : 'secondary'} onClick={() => setActiveView('graph')} style={{ flex: 1, fontSize: '0.78rem', padding: '0.35rem' }}>
-          🕸️ 圖譜
+        <button type="button" className={activeView === 'cheatsheet' ? 'primary' : 'secondary'} onClick={() => setActiveView('cheatsheet')} style={{ flex: 1, fontSize: '0.78rem', padding: '0.35rem' }}>
+          📄 大抄
         </button>
         <button type="button" className={activeView === 'notebooks' ? 'primary' : 'secondary'} onClick={() => setActiveView('notebooks')} style={{ flex: 1, fontSize: '0.78rem', padding: '0.35rem' }}>
           ✍️ 筆記本
@@ -171,8 +171,14 @@ function MainDashboard() {
         />
       )}
 
-      {activeView === 'graph' && (
-        <ConceptGraphView courses={courses} />
+      {activeView === 'cheatsheet' && (
+        <CheatSheetView
+          courses={courses}
+          onOpenNotebook={(nbId) => {
+            setTargetNotebookId(nbId);
+            setActiveView('notebooks');
+          }}
+        />
       )}
 
       {activeView === 'notebooks' && (

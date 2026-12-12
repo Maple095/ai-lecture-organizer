@@ -84,8 +84,8 @@ export default function Header({
               <button type="button" onClick={() => onChangeView('study')} style={navPillStyle(activeView === 'study')}>
                 📝 筆記與測驗
               </button>
-              <button type="button" onClick={() => onChangeView('graph')} style={navPillStyle(activeView === 'graph')}>
-                🕸️ 知識關聯圖譜
+              <button type="button" onClick={() => onChangeView('cheatsheet')} style={navPillStyle(activeView === 'cheatsheet')}>
+                📄 考前大抄
               </button>
               <button type="button" onClick={() => onChangeView('notebooks')} style={navPillStyle(activeView === 'notebooks')}>
                 ✍️ 手寫筆記本
