@@ -132,17 +132,21 @@ export default function AiChatPanel({
     if (!file) return;
     const lowerName = file.name.toLowerCase();
     const isMedia = ['.mp4', '.webm', '.mp3', '.m4a'].some((ext) => lowerName.endsWith(ext));
-    const maxBytes = isMedia ? 25 * 1024 * 1024 : 10 * 1024 * 1024;
+    const maxBytes = isMedia ? 500 * 1024 * 1024 : 10 * 1024 * 1024;
     if (file.size > maxBytes) {
       setUploadStage('error');
-      setUploadMsg(isMedia ? '影片／音訊檔案大小不可超過 25MB' : '檔案大小不可超過 10MB');
+      setUploadMsg(isMedia ? '影片／音訊檔案大小不可超過 500MB' : '檔案大小不可超過 10MB');
       e.target.value = '';
       return;
     }
 
     try {
       setUploadStage('uploading');
-      setUploadMsg(`正在上傳「${file.name}」...`);
+      setUploadMsg(
+        isMedia && file.size > 25 * 1024 * 1024
+          ? '正在上傳並抽取教學影片音軌進行 AI 轉錄，長影片約需 1～2 分鐘，請勿關閉視窗'
+          : `正在上傳「${file.name}」...`
+      );
 
       const formData = new FormData();
       formData.append('file', file);
@@ -153,7 +157,11 @@ export default function AiChatPanel({
       }
 
       setUploadStage('processing');
-      setUploadMsg('文字擷取 / OCR 辨識中...');
+      setUploadMsg(
+        isMedia && file.size > 25 * 1024 * 1024
+          ? '正在上傳並抽取教學影片音軌進行 AI 轉錄，長影片約需 1～2 分鐘，請勿關閉視窗'
+          : '文字擷取 / OCR 辨識中...'
+      );
       await loadDocuments();
       if (onDocumentsChanged) onDocumentsChanged();
 

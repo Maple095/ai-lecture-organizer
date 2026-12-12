@@ -1,5 +1,7 @@
 import { Router } from 'express';
 import fs from 'fs';
+import os from 'os';
+import path from 'path';
 import { HTML_PREVIEW_EXTENSIONS, renderHtmlPreview } from '../services/previewService.js';
 import multer from 'multer';
 import { requireAuth } from '../middlewares/auth.js';
@@ -15,7 +17,7 @@ import {
   deleteDocument,
   fixFilenameEncoding,
   sanitizeFilename,
-  MAX_FILE_SIZE_BYTES
+  MAX_MEDIA_FILE_SIZE_BYTES
 } from '../services/documentService.js';
 import { processDocument } from '../services/pipelineService.js';
 import { storageAdapter } from '../storage/index.js';
@@ -24,19 +26,27 @@ import { config } from '../config/index.js';
 
 const router = Router();
 
-// 設定記憶體上傳緩衝區 (10MB 上限，防止 Render 512MB RAM 溢位)
+// 改用系統暫存目錄 (os.tmpdir) 串流寫入，支援最大 500MB 教學影片／音訊而不撐爆伺服器 RAM
 const upload = multer({
-  storage: multer.memoryStorage(),
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => {
+      cb(null, os.tmpdir());
+    },
+    filename: (_req, file, cb) => {
+      const ext = path.extname(file.originalname || '').toLowerCase();
+      cb(null, `upload-${Date.now()}-${Math.random().toString(36).slice(2, 10)}${ext}`);
+    },
+  }),
   limits: {
-    fileSize: MAX_FILE_SIZE_BYTES,
-  }
+    fileSize: MAX_MEDIA_FILE_SIZE_BYTES,
+  },
 });
 
 function handleSingleUpload(req, res, next) {
   upload.single('file')(req, res, (err) => {
     if (err) {
       if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
-        return errorResponse(res, 'FILE_TOO_LARGE', '檔案大小不可超過 10MB', 400);
+        return errorResponse(res, 'FILE_TOO_LARGE', '檔案大小不可超過 500MB', 400);
       }
       return errorResponse(res, err.code || 'UPLOAD_ERROR', err.message || '檔案上傳失敗', 400);
     }
@@ -104,6 +114,11 @@ router.post('/upload', handleSingleUpload, async (req, res, next) => {
       return errorResponse(res, err.code, err.message, err.status);
     }
     next(err);
+  } finally {
+    // 確保刪除 Multer 暫存於 os.tmpdir() 的原始上傳檔，避免佔用伺服器硬碟空間
+    if (req.file?.path) {
+      await fs.promises.unlink(req.file.path).catch(() => {});
+    }
   }
 });
 

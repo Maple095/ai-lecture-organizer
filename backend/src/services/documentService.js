@@ -1,7 +1,15 @@
+import fs from 'fs';
 import path from 'path';
 import { v4 as uuidv4 } from 'uuid';
 import { query } from '../db/index.js';
 import { storageAdapter } from '../storage/index.js';
+
+export const MEDIA_EXTENSIONS = {
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
+  '.mp3': 'audio/mpeg',
+  '.m4a': 'audio/mp4',
+};
 
 // 支援之副檔名與對應 MIME 類型白名單
 export const ALLOWED_EXTENSIONS = {
@@ -16,9 +24,11 @@ export const ALLOWED_EXTENSIONS = {
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
   '.webp': 'image/webp',
+  ...MEDIA_EXTENSIONS,
 };
 
-export const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024; // 10 MB (防止 512MB RAM 溢位)
+export const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024; // 一般文件上限 10 MB
+export const MAX_MEDIA_FILE_SIZE_BYTES = 500 * 1024 * 1024; // 教學影片／音訊上限 500 MB
 
 /**
  * 標準化文件標籤陣列 (支援字串、逗號分隔字串、JSON 陣列或字串陣列)
@@ -170,19 +180,21 @@ export async function uploadDocument({ userId, file, courseId = null, tags = [],
   file.originalname = originalFilename;
   const resolvedDocCategory = normalizeDocCategory(docCategory, originalFilename, normalizedTags);
 
-  // 1. 檔案大小檢查
-  if (file.size > MAX_FILE_SIZE_BYTES) {
-    const err = new Error('檔案大小不可超過 10MB');
-    err.code = 'FILE_TOO_LARGE';
+  // 1. 副檔名與格式檢查
+  const ext = path.extname(originalFilename).toLowerCase();
+  if (!ALLOWED_EXTENSIONS[ext]) {
+    const err = new Error(`不支援的檔案格式: ${ext}。目前支援: PDF, DOCX, XLSX, PPTX, TXT, MD, CSV, 圖片, MP4, WEBM, MP3, M4A`);
+    err.code = 'UNSUPPORTED_FILE_TYPE';
     err.status = 400;
     throw err;
   }
 
-  // 2. 副檔名與格式檢查
-  const ext = path.extname(originalFilename).toLowerCase();
-  if (!ALLOWED_EXTENSIONS[ext]) {
-    const err = new Error(`不支援的檔案格式: ${ext}。目前支援: PDF, DOCX, XLSX, PPTX, TXT, MD, CSV, 圖片`);
-    err.code = 'UNSUPPORTED_FILE_TYPE';
+  // 2. 檔案大小檢查（一般文件 10MB、影片／音訊 500MB）
+  const isMedia = Boolean(MEDIA_EXTENSIONS[ext]);
+  const maxAllowedBytes = isMedia ? MAX_MEDIA_FILE_SIZE_BYTES : MAX_FILE_SIZE_BYTES;
+  if (file.size > maxAllowedBytes) {
+    const err = new Error(isMedia ? '影片／音訊檔案大小不可超過 500MB' : '檔案大小不可超過 10MB');
+    err.code = 'FILE_TOO_LARGE';
     err.status = 400;
     throw err;
   }
@@ -192,12 +204,24 @@ export async function uploadDocument({ userId, file, courseId = null, tags = [],
   const fileStorageName = `${uuidv4()}${ext}`;
   const relativePath = path.posix.join('users', userId, docId, fileStorageName);
 
-  const fileBuffer = Buffer.isBuffer(file.buffer) ? file.buffer : Buffer.from(file.buffer);
+  // 3. 持久化寫入儲存層：若有磁碟暫存路徑 (file.path) 則串流寫入避免大檔佔滿 RAM
+  let saveResult;
+  let dbFileData = null;
 
-  // 3. 持久化寫入儲存層 (計算 SHA-256 Checksum)
-  const saveResult = await storageAdapter.saveFile(relativePath, fileBuffer);
+  if (file.path) {
+    saveResult = await storageAdapter.saveFile(relativePath, fs.createReadStream(file.path));
+    if (!isMedia && saveResult.size <= MAX_FILE_SIZE_BYTES) {
+      dbFileData = await fs.promises.readFile(file.path);
+    }
+  } else {
+    const fileBuffer = Buffer.isBuffer(file.buffer) ? file.buffer : Buffer.from(file.buffer);
+    saveResult = await storageAdapter.saveFile(relativePath, fileBuffer);
+    if (!isMedia || saveResult.size <= MAX_FILE_SIZE_BYTES) {
+      dbFileData = fileBuffer;
+    }
+  }
 
-  // 4. 寫入 documents 資料表（同步將二進位檔案存入 file_data BYTEA，防止雲端臨時磁碟重建後遺失）
+  // 4. 寫入 documents 資料表（一般小檔同步存 BYTEA，大型影音僅保留磁碟串流路徑）
   const insertSql = `
     INSERT INTO documents (
       id, user_id, course_id, original_filename, storage_path, file_size,
@@ -221,7 +245,7 @@ export async function uploadDocument({ userId, file, courseId = null, tags = [],
       ext,
       saveResult.checksum,
       normalizedTags,
-      fileBuffer,
+      dbFileData,
       resolvedDocCategory,
     ]);
     return res.rows[0];

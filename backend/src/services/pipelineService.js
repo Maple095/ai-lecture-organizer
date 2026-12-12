@@ -1,10 +1,27 @@
 import crypto from 'crypto';
 import fs from 'fs';
+import path from 'path';
 import { pool, query } from '../db/index.js';
 import { storageAdapter } from '../storage/index.js';
 import { getParserForFile } from '../parsers/index.js';
+import { MEDIA_EXTENSIONS, MAX_FILE_SIZE_BYTES } from './documentService.js';
+import { parseMediaFile } from './mediaParser.js';
 import { splitIntoChunks } from './chunkingService.js';
 import { tokenizeChinese2Gram } from './searchService.js';
+
+function streamSha256(filePath) {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    let size = 0;
+    const stream = fs.createReadStream(filePath);
+    stream.on('data', (chunk) => {
+      hash.update(chunk);
+      size += chunk.length;
+    });
+    stream.on('error', reject);
+    stream.on('end', () => resolve({ checksum: hash.digest('hex'), size }));
+  });
+}
 
 /**
  * 執行講義解析、切分與 Chunks 入庫流程
@@ -38,37 +55,56 @@ export async function processDocument(documentId) {
     );
     await client.query('COMMIT');
 
-    // 2. 自儲存層載入實體檔案 Buffer（磁碟若已清空則回退讀取 PostgreSQL file_data）
+    const ext = (doc.file_extension || path.extname(doc.original_filename || '')).toLowerCase();
+    const isMedia = Boolean(MEDIA_EXTENSIONS[ext]);
+
+    // 2. 自儲存層載入實體檔案（大型影音檔採串流驗證，避免 500MB 塞爆記憶體）
     const fullPath = storageAdapter.resolveSafePath(doc.storage_path);
-    let buffer;
-    if (fs.existsSync(fullPath)) {
-      buffer = await fs.promises.readFile(fullPath);
-    } else {
-      const binRes = await query('SELECT file_data FROM documents WHERE id = $1;', [documentId]);
-      const dbData = binRes.rows[0]?.file_data;
-      if (!dbData) {
-        throw new Error(`FILE_NOT_FOUND: Physical file missing at ${doc.storage_path}`);
+    let buffer = null;
+    let fileSize = 0;
+    let computedHash = '';
+
+    if (isMedia) {
+      if (!fs.existsSync(fullPath)) {
+        throw new Error(`FILE_NOT_FOUND: Physical media file missing at ${doc.storage_path}`);
       }
-      buffer = Buffer.isBuffer(dbData) ? dbData : Buffer.from(dbData);
+      const statRes = await streamSha256(fullPath);
+      computedHash = statRes.checksum;
+      fileSize = statRes.size;
+    } else {
+      if (fs.existsSync(fullPath)) {
+        buffer = await fs.promises.readFile(fullPath);
+      } else {
+        const binRes = await query('SELECT file_data FROM documents WHERE id = $1;', [documentId]);
+        const dbData = binRes.rows[0]?.file_data;
+        if (!dbData) {
+          throw new Error(`FILE_NOT_FOUND: Physical file missing at ${doc.storage_path}`);
+        }
+        buffer = Buffer.isBuffer(dbData) ? dbData : Buffer.from(dbData);
+      }
+      fileSize = buffer.length;
+      computedHash = crypto.createHash('sha256').update(buffer).digest('hex');
     }
 
     // 3. 完整性驗證 (SHA-256 比對)
-    const computedHash = crypto.createHash('sha256').update(buffer).digest('hex');
     if (computedHash !== doc.checksum_sha256) {
       throw new Error(`FILE_CORRUPTED: SHA-256 mismatch (expected: ${doc.checksum_sha256}, actual: ${computedHash})`);
     }
 
-    // 4. 解析多格式文件
-    const parser = getParserForFile(doc.file_extension, doc.mime_type);
-    const parseResult = await parser.parse(buffer, {
-      documentId: doc.id,
-      userId: doc.user_id,
-      filename: doc.original_filename,
-      onProgress: ({ current, total }) => {
-        const pct = total > 0 ? Math.min(95, Math.round((current / total) * 95)) : 0;
-        query('UPDATE documents SET processing_progress = $1 WHERE id = $2;', [pct, doc.id]).catch(() => {});
-      },
-    });
+    // 4. 解析多格式文件（影音檔走 FFmpeg 音軌抽取＋分段 Whisper 轉錄）
+    const onProgress = ({ current, total }) => {
+      const pct = total > 0 ? Math.min(95, Math.round((current / total) * 95)) : 0;
+      query('UPDATE documents SET processing_progress = $1 WHERE id = $2;', [pct, doc.id]).catch(() => {});
+    };
+
+    const parseResult = isMedia
+      ? await parseMediaFile(fullPath, { filename: doc.original_filename, onProgress })
+      : await getParserForFile(doc.file_extension, doc.mime_type).parse(buffer, {
+          documentId: doc.id,
+          userId: doc.user_id,
+          filename: doc.original_filename,
+          onProgress,
+        });
 
     const pageCount = parseResult.metadata?.pageCount ?? parseResult.metadata?.slideCount ?? null;
     const ocrUsed = Boolean(parseResult.metadata?.ocrUsed);
@@ -86,16 +122,17 @@ export async function processDocument(documentId) {
     // 刪除舊 Chunks (MVCC 保證提交前外部搜尋無損)
     await client.query('DELETE FROM document_chunks WHERE document_id = $1;', [doc.id]);
 
-    // 批次寫入新 Chunks，同時生成中文 2-gram search_vector 與頁碼定位
+    // 批次寫入新 Chunks，同時生成中文 2-gram search_vector、頁碼與時間戳記定位
     const insertChunkSql = `
       INSERT INTO document_chunks (
-        document_id, user_id, chunk_index, content, source_location, page_number, chunking_version, search_vector
-      ) VALUES ($1, $2, $3, $4, $5, $6, 1, to_tsvector('simple', $7));
+        document_id, user_id, chunk_index, content, source_location, page_number, timestamp_seconds, chunking_version, search_vector
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, 1, to_tsvector('simple', $8));
     `;
 
     for (const chunk of chunks) {
       const tokens = tokenizeChinese2Gram(chunk.content).join(' ');
       const pageNumber = chunk.sourceLocation?.pageNumber ?? chunk.sourceLocation?.slideNumber ?? null;
+      const startSeconds = chunk.sourceLocation?.startSeconds;
       await client.query(insertChunkSql, [
         doc.id,
         doc.user_id,
@@ -103,11 +140,13 @@ export async function processDocument(documentId) {
         chunk.content,
         JSON.stringify(chunk.sourceLocation),
         Number.isInteger(pageNumber) ? pageNumber : null,
+        Number.isFinite(startSeconds) ? Math.floor(startSeconds) : null,
         tokens,
       ]);
     }
 
-    // 更新文件狀態為 completed（同步確保 file_data, mime_type, file_size 已寫入資料庫）
+    // 更新文件狀態為 completed（大型影音不寫入 BYTEA，避免資料庫膨脹）
+    const dbBuffer = (!isMedia || fileSize <= MAX_FILE_SIZE_BYTES) ? buffer : null;
     const updateDocSql = `
       UPDATE documents
       SET status = 'completed',
@@ -130,9 +169,9 @@ export async function processDocument(documentId) {
       doc.id,
       pageCount,
       ocrUsed,
-      buffer,
+      dbBuffer,
       doc.mime_type || null,
-      buffer.length,
+      fileSize,
     ]);
 
     if (updateRes.rowCount !== 1) {

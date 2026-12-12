@@ -34,9 +34,9 @@ export default function DocumentUpload({ onUploadSuccess, courses = [], selected
       const selected = e.target.files[0];
       const lowerName = selected.name.toLowerCase();
       const isMedia = mediaExtensions.some((ext) => lowerName.endsWith(ext));
-      const maxBytes = isMedia ? 25 * 1024 * 1024 : 10 * 1024 * 1024;
+      const maxBytes = isMedia ? 500 * 1024 * 1024 : 10 * 1024 * 1024;
       if (selected.size > maxBytes) {
-        setError(isMedia ? '影片／音訊檔案大小不可超過 25MB' : '檔案大小不可超過 10MB');
+        setError(isMedia ? '影片／音訊檔案大小不可超過 500MB' : '檔案大小不可超過 10MB');
         return;
       }
       setFile(selected);
@@ -82,6 +82,8 @@ export default function DocumentUpload({ onUploadSuccess, courses = [], selected
       }
 
       const uploadedName = file.name;
+      const uploadedSize = file.size;
+      const isUploadedMedia = mediaExtensions.some((ext) => uploadedName.toLowerCase().endsWith(ext));
       const docId = json.data?.id;
       setFile(null);
       setTagsInput('');
@@ -89,9 +91,13 @@ export default function DocumentUpload({ onUploadSuccess, courses = [], selected
       if (fileInputRef.current) fileInputRef.current.value = '';
       if (onUploadSuccess) onUploadSuccess(json.data);
 
-      // 追蹤背景文字擷取與 OCR 狀態，給予清晰階段回饋
+      // 追蹤背景文字擷取與 OCR／語音轉錄狀態，給予清晰階段回饋
       setUploadStage('processing');
-      setSuccessMsg(`「${uploadedName}」已上傳，正在進行文字擷取 / OCR 辨識中...`);
+      setSuccessMsg(
+        isUploadedMedia && uploadedSize > 25 * 1024 * 1024
+          ? '正在上傳並抽取教學影片音軌進行 AI 轉錄，長影片約需 1～2 分鐘，請勿關閉視窗'
+          : `「${uploadedName}」已上傳，正在進行文字擷取 / OCR 辨識中...`
+      );
 
       if (docId) {
         let attempts = 0;
@@ -136,7 +142,7 @@ export default function DocumentUpload({ onUploadSuccess, courses = [], selected
         📤 上傳講義或教材文件
       </h3>
       <p style={{ fontSize: '0.8125rem', color: 'var(--text-muted)', marginBottom: '1rem' }}>
-        支援格式：PDF、Word (.docx)、Excel (.xlsx)、PPT (.pptx)、CSV、TXT、Markdown、圖片（上限 10MB）、影片／音訊（.mp4、.webm、.mp3、.m4a，上限 25MB）
+        支援格式：PDF、Word (.docx)、Excel (.xlsx)、PPT (.pptx)、CSV、TXT、Markdown、圖片（上限 10MB）、影片／音訊（.mp4、.webm、.mp3、.m4a，上限 500MB）
       </p>
 
       {error && (
