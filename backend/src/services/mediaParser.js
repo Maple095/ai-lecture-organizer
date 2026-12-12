@@ -6,6 +6,13 @@ import ffmpeg from 'fluent-ffmpeg';
 import ffmpegStatic from 'ffmpeg-static';
 
 if (ffmpegStatic) {
+  if (process.platform !== 'win32') {
+    try {
+      fs.chmodSync(ffmpegStatic, 0o755);
+    } catch (err) {
+      console.warn('[MediaParser] chmod ffmpegStatic warning:', err.message);
+    }
+  }
   ffmpeg.setFfmpegPath(ffmpegStatic);
 }
 
@@ -86,7 +93,7 @@ export async function segmentAudioFile(mp3Path, segmentDir, segmentSeconds = SEG
 export async function transcribeAudioSegment(segmentPath, { apiKey = null, baseUrl = null } = {}) {
   const groqKey = apiKey || process.env.GROQ_API_KEY || process.env.OPENAI_API_KEY;
   if (!groqKey) {
-    throw new Error('MISSING_WHISPER_API_KEY: 尚未設定 GROQ_API_KEY 或 OPENAI_API_KEY，無法進行影片／音訊 AI 語音轉錄');
+    throw new Error('尚未設定 Groq API Key，請先至右上角 AI 設定填寫');
   }
 
   const isOpenAi = !process.env.GROQ_API_KEY && Boolean(process.env.OPENAI_API_KEY) && !baseUrl;

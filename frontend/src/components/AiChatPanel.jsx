@@ -150,7 +150,16 @@ export default function AiChatPanel({
 
       const formData = new FormData();
       formData.append('file', file);
-      const res = await apiFetch('/api/documents/upload', { method: 'POST', body: formData });
+      const ai = readStoredAiSettings();
+      const uploadHeaders = {};
+      if (ai?.apiKey && (ai.apiKey.startsWith('gsk_') || (ai.baseUrl || '').includes('groq.com'))) {
+        uploadHeaders['x-groq-api-key'] = ai.apiKey;
+      }
+      const res = await apiFetch('/api/documents/upload', {
+        method: 'POST',
+        headers: uploadHeaders,
+        body: formData,
+      });
       const json = await res.json();
       if (!res.ok || !json.success) {
         throw new Error(json.error?.message || '上傳失敗');

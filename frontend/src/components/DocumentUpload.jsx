@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { apiFetch } from '../utils/api';
+import { readStoredAiSettings } from './AiSettingsModal';
 
 export default function DocumentUpload({ onUploadSuccess, courses = [], selectedCourseId = 'all' }) {
   const [file, setFile] = useState(null);
@@ -71,8 +72,15 @@ export default function DocumentUpload({ onUploadSuccess, courses = [], selected
       }
       formData.append('docCategory', docCategory);
 
+      const ai = readStoredAiSettings();
+      const headers = {};
+      if (ai?.apiKey && (ai.apiKey.startsWith('gsk_') || (ai.baseUrl || '').includes('groq.com'))) {
+        headers['x-groq-api-key'] = ai.apiKey;
+      }
+
       const res = await apiFetch('/api/documents/upload', {
         method: 'POST',
+        headers,
         body: formData,
       });
 

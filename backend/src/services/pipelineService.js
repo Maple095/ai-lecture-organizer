@@ -28,7 +28,7 @@ function streamSha256(filePath) {
  * @param {string} documentId
  * @returns {Promise<{ success: boolean, chunkCount: number, parserType: string }>}
  */
-export async function processDocument(documentId) {
+export async function processDocument(documentId, options = {}) {
   const client = await pool.connect();
 
   try {
@@ -98,7 +98,12 @@ export async function processDocument(documentId) {
     };
 
     const parseResult = isMedia
-      ? await parseMediaFile(fullPath, { filename: doc.original_filename, onProgress })
+      ? await parseMediaFile(fullPath, {
+          filename: doc.original_filename,
+          onProgress,
+          apiKey: options.apiKey || null,
+          baseUrl: options.baseUrl || null,
+        })
       : await getParserForFile(doc.file_extension, doc.mime_type).parse(buffer, {
           documentId: doc.id,
           userId: doc.user_id,

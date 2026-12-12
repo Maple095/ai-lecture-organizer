@@ -20,6 +20,7 @@ import {
   MAX_MEDIA_FILE_SIZE_BYTES
 } from '../services/documentService.js';
 import { processDocument } from '../services/pipelineService.js';
+import { query } from '../db/index.js';
 import { storageAdapter } from '../storage/index.js';
 import { successResponse, errorResponse } from '../utils/response.js';
 import { config } from '../config/index.js';
@@ -103,7 +104,8 @@ router.post('/upload', handleSingleUpload, async (req, res, next) => {
 
     // 非同步自動觸發背景解析 (不阻塞 HTTP 回應；測試環境下避免懸掛未等待之非同步連線)
     if (config.env !== 'test') {
-      processDocument(document.id).catch(err => {
+      const groqApiKey = req.headers['x-groq-api-key'] || req.body?.groqApiKey || req.body?.apiKey || null;
+      processDocument(document.id, { apiKey: groqApiKey }).catch(err => {
         console.warn(`[Background Parse Notice] Doc ${document.id}: ${err.message}`);
       });
     }
@@ -134,8 +136,71 @@ router.post('/:id/process', async (req, res, next) => {
       userId: req.user.id,
     });
 
-    const result = await processDocument(req.params.id);
+    const result = await processDocument(req.params.id, {
+      apiKey: req.headers['x-groq-api-key'] || req.body?.apiKey || null,
+    });
     return successResponse(res, result, 200, '文件解析與分塊完成');
+  } catch (err) {
+    if (err.status) {
+      return errorResponse(res, err.code, err.message, err.status);
+    }
+    next(err);
+  }
+});
+
+/**
+ * @route POST /api/documents/:id/reparse
+ * @desc 清除舊切片並重新於背景解析指定文件（支援傳入 x-groq-api-key）
+ */
+router.post('/:id/reparse', async (req, res, next) => {
+  try {
+    const doc = await getDocumentById({
+      id: req.params.id,
+      userId: req.user.id,
+    });
+
+    let hasDiskFile = false;
+    try {
+      const fullPath = storageAdapter.resolveSafePath(doc.storage_path);
+      hasDiskFile = Boolean(doc.storage_path && fs.existsSync(fullPath));
+    } catch {
+      hasDiskFile = false;
+    }
+
+    let hasBinary = Boolean(doc?.hasBinary || doc?.has_binary);
+    if (!hasDiskFile && !hasBinary) {
+      const binRes = await query(
+        'SELECT (file_data IS NOT NULL) AS has_binary FROM documents WHERE id = $1 AND user_id = $2;',
+        [doc.id, req.user.id]
+      );
+      hasBinary = Boolean(binRes.rows[0]?.has_binary);
+    }
+
+    if (!hasDiskFile && !hasBinary) {
+      return errorResponse(
+        res,
+        'FILE_EXPIRED',
+        '伺服器重啟後原檔已釋放，請重新上傳',
+        404
+      );
+    }
+
+    await query('DELETE FROM document_chunks WHERE document_id = $1 AND user_id = $2;', [doc.id, req.user.id]);
+    await query(
+      `UPDATE documents
+       SET status = 'processing', error_message = NULL, processing_progress = 0, updated_at = NOW()
+       WHERE id = $1 AND user_id = $2;`,
+      [doc.id, req.user.id]
+    );
+
+    const groqApiKey = req.headers['x-groq-api-key'] || req.body?.groqApiKey || req.body?.apiKey || null;
+    if (config.env !== 'test') {
+      processDocument(doc.id, { apiKey: groqApiKey }).catch(err => {
+        console.warn(`[Background Reparse Notice] Doc ${doc.id}: ${err.message}`);
+      });
+    }
+
+    return successResponse(res, { id: doc.id, status: 'processing' }, 200, '已啟動重新解析');
   } catch (err) {
     if (err.status) {
       return errorResponse(res, err.code, err.message, err.status);

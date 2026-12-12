@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { apiFetch, getDocumentActionUrl, isVideoDocument } from '../utils/api';
+import { readStoredAiSettings } from './AiSettingsModal';
 
 export default function DocumentList({
   refreshTrigger,
@@ -25,6 +26,7 @@ export default function DocumentList({
   const [editTagsText, setEditTagsText] = useState('');
   const [editDocCategory, setEditDocCategory] = useState('lecture');
   const [savingMeta, setSavingMeta] = useState(false);
+  const [reparsingId, setReparsingId] = useState(null);
 
   const loadDocuments = useCallback(async () => {
     try {
@@ -159,7 +161,38 @@ export default function DocumentList({
     new Set(documents.flatMap(doc => (Array.isArray(doc.tags) ? doc.tags : [])))
   );
 
-  function getStatusBadge(status, progress) {
+  async function handleReparse(doc) {
+    if (!doc?.id) return;
+    try {
+      setReparsingId(doc.id);
+      setError(null);
+      const ai = readStoredAiSettings();
+      const headers = {};
+      if (ai?.apiKey && (ai.apiKey.startsWith('gsk_') || (ai.baseUrl || '').includes('groq.com'))) {
+        headers['x-groq-api-key'] = ai.apiKey;
+      }
+      const res = await apiFetch(`/api/documents/${doc.id}/reparse`, {
+        method: 'POST',
+        headers,
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json.error?.message || json.message || '重新解析失敗');
+      }
+      setDocuments((prev) =>
+        prev.map((d) =>
+          d.id === doc.id ? { ...d, status: 'processing', error_message: null, processing_progress: 0 } : d
+        )
+      );
+      if (onDocumentsChanged) onDocumentsChanged();
+    } catch (err) {
+      setError(`「${doc.original_filename}」重新解析失敗：${err.message}`);
+    } finally {
+      setReparsingId(null);
+    }
+  }
+
+  function getStatusBadge(status, progress, errorMessage) {
     const baseStyle = {
       display: 'inline-flex',
       alignItems: 'center',
@@ -177,7 +210,15 @@ export default function DocumentList({
       case 'processing':
         return <span style={{ ...baseStyle, backgroundColor: 'var(--warning-bg)', color: 'var(--warning)' }}>解析中{typeof progress === 'number' && progress > 0 ? ` ${progress}%` : ''}</span>;
       case 'failed':
-        return <span style={{ ...baseStyle, backgroundColor: 'var(--danger-bg)', color: 'var(--danger)' }}>解析失敗</span>;
+      case 'error':
+        return (
+          <span
+            title={errorMessage || '解析失敗'}
+            style={{ ...baseStyle, backgroundColor: 'var(--danger-bg)', color: 'var(--danger)' }}
+          >
+            解析失敗
+          </span>
+        );
       case 'cancelled':
         return <span style={{ ...baseStyle, backgroundColor: 'var(--surface-muted)', color: 'var(--text-muted)' }}>已取消</span>;
       default:
@@ -396,6 +437,16 @@ export default function DocumentList({
                           </button>
                         ))}
                       </div>
+                      {(doc.status === 'failed' || doc.status === 'error') && doc.error_message && (
+                        <div style={{
+                          marginTop: '0.3rem',
+                          fontSize: '0.72rem',
+                          color: 'var(--danger)',
+                          lineHeight: 1.4,
+                        }}>
+                          失敗原因：{doc.error_message}
+                        </div>
+                      )}
                     </td>
                     <td style={{ padding: '0.75rem 0.5rem', textTransform: 'uppercase', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
                       {doc.file_extension ? doc.file_extension.replace('.', '') : '-'}
@@ -404,13 +455,34 @@ export default function DocumentList({
                       {(doc.file_size / 1024).toFixed(1)} KB
                     </td>
                     <td style={{ padding: '0.75rem 0.5rem', minWidth: '84px', whiteSpace: 'nowrap' }}>
-                      {getStatusBadge(doc.status, doc.processing_progress)}
+                      {getStatusBadge(doc.status, doc.processing_progress, doc.error_message)}
                     </td>
                     <td style={{ padding: '0.75rem 0.5rem', color: 'var(--text-muted)', fontSize: '0.8rem' }}>
                       {new Date(doc.created_at).toLocaleString('zh-TW', { hour12: false })}
                     </td>
                     <td style={{ padding: '0.75rem 0.5rem', textAlign: 'right' }}>
                       <div style={{ display: 'inline-flex', gap: '0.35rem' }}>
+                        {(doc.status === 'failed' || doc.status === 'error') && (
+                          <button
+                            type="button"
+                            disabled={reparsingId === doc.id}
+                            onClick={() => handleReparse(doc)}
+                            style={{
+                              fontSize: '0.75rem',
+                              padding: '0.25rem 0.55rem',
+                              backgroundColor: 'var(--danger-bg)',
+                              color: 'var(--danger)',
+                              border: '1px solid var(--danger)',
+                              borderRadius: '4px',
+                              fontWeight: 600,
+                              cursor: 'pointer',
+                              whiteSpace: 'nowrap',
+                            }}
+                            title="清除舊切片並重新執行背景解析"
+                          >
+                            {reparsingId === doc.id ? '重試中...' : '🔄 重新解析'}
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => (editingDocId === doc.id ? setEditingDocId(null) : startEditMeta(doc))}
