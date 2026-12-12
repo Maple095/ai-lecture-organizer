@@ -40,6 +40,9 @@ export default function CheatSheetView({
   const [error, setError] = useState('');
   const [toast, setToast] = useState('');
   const [previewState, setPreviewState] = useState(null);
+  const [heatmapData, setHeatmapData] = useState({ totalExamDocs: 0, hotspots: [] });
+  const [scanningHeatmap, setScanningHeatmap] = useState(false);
+  const [heatmapStripOpen, setHeatmapStripOpen] = useState(true);
 
   const paperRef = useRef(null);
   const hasFetchedDocsRef = useRef(false);
@@ -109,6 +112,64 @@ export default function CheatSheetView({
       cancelled = true;
     };
   }, [selectedCourseId]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const loadHeatmap = async () => {
+      try {
+        const qs = selectedCourseId ? `?courseId=${encodeURIComponent(selectedCourseId)}` : '';
+        const res = await apiFetch(`/api/analytics/heatmap${qs}`);
+        const json = await res.json();
+        if (!cancelled && res.ok && json?.success && json.data) {
+          setHeatmapData({
+            totalExamDocs: Number(json.data.totalExamDocs || 0),
+            hotspots: Array.isArray(json.data.hotspots) ? json.data.hotspots : [],
+          });
+        }
+      } catch (err) {
+        console.error('讀取考點熱力圖失敗:', err);
+      }
+    };
+    loadHeatmap();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedCourseId]);
+
+  const detectedExamCount = useMemo(() => {
+    const examDocs = (documents || []).filter((doc) => {
+      const isExam = doc.doc_category === 'exam' || doc.docCategory === 'exam';
+      if (!isExam) return false;
+      if (!selectedCourseId) return true;
+      return doc.course_id === selectedCourseId || doc.courseId === selectedCourseId;
+    });
+    return Math.max(examDocs.length, Number(heatmapData.totalExamDocs || 0));
+  }, [documents, selectedCourseId, heatmapData.totalExamDocs]);
+
+  const handleScanHeatmap = async () => {
+    setScanningHeatmap(true);
+    setError('');
+    try {
+      const res = await apiFetch('/api/analytics/heatmap', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ courseId: selectedCourseId || null }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json?.success) {
+        throw new Error(json?.message || json?.error?.message || '掃描考點熱力圖失敗');
+      }
+      setHeatmapData({
+        totalExamDocs: Number(json.data?.totalExamDocs || 0),
+        hotspots: Array.isArray(json.data?.hotspots) ? json.data.hotspots : [],
+      });
+      showToast('考點熱力圖掃描完成');
+    } catch (err) {
+      setError(err.message || '掃描考點熱力圖失敗');
+    } finally {
+      setScanningHeatmap(false);
+    }
+  };
 
   const filteredDocuments = useMemo(() => {
     const validLectures = (documents || []).filter((doc) => {
@@ -485,6 +546,50 @@ export default function CheatSheetView({
           <span>🔥 優先納入考古題高頻考點</span>
         </label>
 
+        {/* 🔥 歷屆考點熱度分析 */}
+        <div className="heatmap-control-card">
+          <div className="heatmap-control-head">
+            <span className="heatmap-control-title">🔥 歷屆考點熱度分析</span>
+            <span className="heatmap-exam-count-pill">
+              已偵測 {detectedExamCount} 份考卷
+            </span>
+          </div>
+          <button
+            type="button"
+            disabled={scanningHeatmap}
+            onClick={handleScanHeatmap}
+            className="btn-heatmap-scan"
+          >
+            {scanningHeatmap ? '⏳ 正在比對考古題...' : '🔥 掃描／更新考點熱力圖'}
+          </button>
+
+          {heatmapData.hotspots.length > 0 && (
+            <div className="heatmap-top5-list">
+              {heatmapData.hotspots.slice(0, 5).map((spot, idx) => (
+                <button
+                  key={`${spot.documentId}-${spot.pageNumber}-${idx}`}
+                  type="button"
+                  onClick={() =>
+                    handleOpenSourcePreview({
+                      documentId: spot.documentId,
+                      documentTitle: spot.documentTitle,
+                      pageNumber: spot.pageNumber,
+                      content: spot.snippet,
+                    })
+                  }
+                  title={`點擊開啟 ${spot.documentTitle} 第 ${spot.pageNumber} 頁（曾出現在 ${spot.hitCount} 份歷屆考卷）`}
+                  className="heatmap-top5-item"
+                >
+                  <span className="heatmap-top5-name">
+                    📄 {spot.documentTitle} · p.{spot.pageNumber}
+                  </span>
+                  <span className="heatmap-top5-badge">🔥 考過 {spot.hitCount} 份</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
         <div>
           <label className="cheatsheet-field-label">A4 排版欄數</label>
           <div className="segmented-control">
@@ -587,6 +692,62 @@ export default function CheatSheetView({
             )}
           </div>
         </div>
+
+        {/* 🔥 可收合考點熱力圖總覽條（Visual Heatmap Strip） */}
+        {heatmapData.hotspots.length > 0 && (
+          <div className="heatmap-strip-bar">
+            <div className="heatmap-strip-header">
+              <button
+                type="button"
+                onClick={() => setHeatmapStripOpen((v) => !v)}
+                className="heatmap-strip-toggle"
+              >
+                <span>{heatmapStripOpen ? '▼' : '▶'}</span>
+                <span>🔥 考點頁碼熱力分布（共 {heatmapData.hotspots.length} 個高頻頁碼）</span>
+              </button>
+              <span className="zoom-label">點擊頁碼預覽原文，或一鍵納入大抄範圍</span>
+            </div>
+
+            {heatmapStripOpen && (
+              <div className="heatmap-strip-list">
+                {heatmapData.hotspots.map((spot, idx) => {
+                  const heatClass =
+                    spot.hitCount >= 3 ? 'heat-3' : spot.hitCount === 2 ? 'heat-2' : 'heat-1';
+                  const isIncluded = selectedDocIds.includes(spot.documentId);
+                  return (
+                    <div
+                      key={`${spot.documentId}-${spot.pageNumber}-strip-${idx}`}
+                      className={`heatmap-tile ${heatClass}`}
+                      title={`曾出現在 ${spot.hitCount} 份歷屆考卷中（同份考卷重複題型已去重）：${spot.snippet || ''}`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleOpenSourcePreview({
+                            documentId: spot.documentId,
+                            documentTitle: spot.documentTitle,
+                            pageNumber: spot.pageNumber,
+                            content: spot.snippet,
+                          })
+                        }
+                        className="heatmap-tile-preview"
+                      >
+                        {spot.documentTitle} · p.{spot.pageNumber} ({spot.hitCount}份)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => toggleDocSelection(spot.documentId)}
+                        className={`heatmap-tile-include ${isIncluded ? 'selected' : ''}`}
+                      >
+                        {isIncluded ? '✓ 已選' : '+ 納入'}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
 
         <div className="cheatsheet-canvas-scroll">
           <div

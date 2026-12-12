@@ -201,6 +201,56 @@ describe('Analytics Heatmap & Concept Graph API Tests', () => {
     expect(res.body.data.totalQuestions).toBe(4);
     expect(res.body.data.topHotChunks[0].examHitCount).toBe(2);
     expect(res.body.data.topHotChunks[0].matchedExamTitles).toEqual(['111期末考.pdf', '112期末考.pdf']);
+    expect(res.body.data.hotspots[0]).toMatchObject({
+      documentId: 'lec-doc-1',
+      documentTitle: '機率統計.pdf',
+      pageNumber: 5,
+      hitCount: 2,
+    });
+  });
+
+  test('GET /api/analytics/heatmap returns totalExamDocs and sorted hotspots', async () => {
+    jest.spyOn(pool, 'query').mockImplementation(async (sql) => {
+      if (typeof sql === 'string' && sql.includes('COUNT(*)::int AS total')) {
+        return { rowCount: 1, rows: [{ total: 3 }] };
+      }
+      if (typeof sql === 'string' && sql.includes('FROM document_chunks c')) {
+        return {
+          rowCount: 2,
+          rows: [
+            {
+              document_id: 'lec-1',
+              document_title: 'ch1.pdf',
+              page_number: 2,
+              hit_count: 3,
+              matched_exam_titles: ['110.pdf', '111.pdf', '112.pdf'],
+              content: '貝氏定理核心定義',
+            },
+            {
+              document_id: 'lec-1',
+              document_title: 'ch1.pdf',
+              page_number: 7,
+              hit_count: 1,
+              matched_exam_titles: ['112.pdf'],
+              content: '條件期望值性質',
+            },
+          ],
+        };
+      }
+      return { rowCount: 0, rows: [] };
+    });
+
+    const res = await request(authApp).get('/api/analytics/heatmap?courseId=course-1');
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(true);
+    expect(res.body.data.totalExamDocs).toBe(3);
+    expect(res.body.data.hotspots).toHaveLength(2);
+    expect(res.body.data.hotspots[0]).toMatchObject({
+      documentId: 'lec-1',
+      documentTitle: 'ch1.pdf',
+      pageNumber: 2,
+      hitCount: 3,
+    });
   });
 
   test('GET /api/analytics/heatmap/document/:documentId returns chunk heatmap data and 404 when missing', async () => {

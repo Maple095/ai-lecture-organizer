@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { requireAuth } from '../middlewares/auth.js';
 import {
   analyzeExamHeatmap,
+  getCourseHeatmap,
   getDocumentHeatmap,
   predictExamQuestions,
 } from '../services/heatmapService.js';
@@ -35,6 +36,39 @@ function handleAnalyticsError(res, err, next) {
 
 // 所有分析端點強制通過身分驗證（多租戶 user_id 隔離）
 router.use(requireAuth);
+
+/**
+ * @route POST /api/analytics/heatmap
+ * @desc 觸發考古題與講義切片熱力圖掃描（支援 body 或 query 傳入 courseId）
+ */
+router.post('/heatmap', async (req, res, next) => {
+  try {
+    const courseId = req.body?.courseId || req.query?.courseId || null;
+    const result = await analyzeExamHeatmap({
+      userId: req.user.id,
+      courseId,
+    });
+    return successResponse(res, result, 200, '考點熱力圖分析完成');
+  } catch (err) {
+    return handleAnalyticsError(res, err, next);
+  }
+});
+
+/**
+ * @route GET /api/analytics/heatmap
+ * @desc 讀取課程或全域現有的考古題考點熱力圖結果
+ */
+router.get('/heatmap', async (req, res, next) => {
+  try {
+    const result = await getCourseHeatmap({
+      userId: req.user.id,
+      courseId: req.query?.courseId || null,
+    });
+    return successResponse(res, result, 200);
+  } catch (err) {
+    return handleAnalyticsError(res, err, next);
+  }
+});
 
 /**
  * @route POST /api/analytics/heatmap/analyze

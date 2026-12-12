@@ -89,6 +89,7 @@ export async function analyzeExamHeatmap({ userId, courseId = null }) {
       totalLectureDocs: lectureDocs.length,
       totalQuestions: 0,
       topHotChunks: [],
+      hotspots: [],
       documentCoverage: lectureDocs.map((doc) => ({
         documentId: doc.id,
         filename: doc.original_filename,
@@ -216,12 +217,136 @@ export async function analyzeExamHeatmap({ userId, courseId = null }) {
       matchedExamTitles: Array.from(entry.titles),
     }));
 
+  const hotspots = buildPageHotspots(
+    Array.from(chunkHitsMap.values()).map((entry) => ({
+      documentId: entry.chunk.document_id,
+      documentTitle: entry.chunk.original_filename,
+      pageNumber: entry.chunk.page_number ?? 1,
+      hitCount: entry.examDocIds.size,
+      content: entry.chunk.content,
+      matchedExamTitles: Array.from(entry.titles),
+    }))
+  );
+
   return {
     totalExamDocs: examDocs.length,
     totalLectureDocs: lectureDocs.length,
     totalQuestions: questions.length,
     topHotChunks,
+    hotspots,
     documentCoverage,
+  };
+}
+
+/**
+ * 將切片命中結果依 (documentId, pageNumber) 聚合為頁面熱點清單（已對單份考卷去重）
+ */
+export function buildPageHotspots(rows = []) {
+  const pageMap = new Map();
+  for (const row of rows) {
+    const hitCount = Number(row.hitCount || 0);
+    if (hitCount <= 0) continue;
+    const docId = row.documentId;
+    const pageNum = Math.max(1, Number(row.pageNumber) || 1);
+    const key = `${docId}::${pageNum}`;
+    if (!pageMap.has(key)) {
+      pageMap.set(key, {
+        documentId: docId,
+        documentTitle: row.documentTitle || '未命名講義',
+        pageNumber: pageNum,
+        hitCount,
+        matchedTitles: new Set(Array.isArray(row.matchedExamTitles) ? row.matchedExamTitles : []),
+        snippet: String(row.content || '').replace(/\s+/g, ' ').trim().slice(0, 90),
+      });
+    } else {
+      const existing = pageMap.get(key);
+      if (Array.isArray(row.matchedExamTitles)) {
+        row.matchedExamTitles.forEach((t) => existing.matchedTitles.add(t));
+      }
+      existing.hitCount = Math.max(existing.hitCount, hitCount, existing.matchedTitles.size);
+    }
+  }
+
+  return Array.from(pageMap.values())
+    .sort((a, b) => b.hitCount - a.hitCount || a.pageNumber - b.pageNumber)
+    .map((item) => ({
+      documentId: item.documentId,
+      documentTitle: item.documentTitle,
+      pageNumber: item.pageNumber,
+      hitCount: item.hitCount,
+      matchedExamTitles: Array.from(item.matchedTitles),
+      snippet: item.snippet,
+    }));
+}
+
+/**
+ * 查詢課程／全域現有的考點熱力圖統計（不重新執行掃描）
+ */
+export async function getCourseHeatmap({ userId, courseId = null }) {
+  const scope = normalizeCourseScope(courseId);
+
+  const examParams = [userId];
+  let examCourseClause = '';
+  if (scope === 'uncategorized') {
+    examCourseClause = ' AND course_id IS NULL';
+  } else if (scope) {
+    examParams.push(scope);
+    examCourseClause = ` AND course_id = $${examParams.length}`;
+  }
+
+  const examCountRes = await query(
+    `SELECT COUNT(*)::int AS total
+     FROM documents
+     WHERE user_id = $1 AND status = 'completed' AND doc_category = 'exam'${examCourseClause};`,
+    examParams
+  );
+  const totalExamDocs = Number(examCountRes.rows[0]?.total || 0);
+
+  const chunkParams = [userId];
+  let chunkCourseClause = '';
+  if (scope === 'uncategorized') {
+    chunkCourseClause = ' AND d.course_id IS NULL';
+  } else if (scope) {
+    chunkParams.push(scope);
+    chunkCourseClause = ` AND d.course_id = $${chunkParams.length}`;
+  }
+
+  const hotChunksRes = await query(
+    `SELECT c.document_id, d.original_filename AS document_title,
+            COALESCE(
+              c.page_number,
+              (c.source_location->>'pageNumber')::int,
+              (c.source_location->>'slideNumber')::int,
+              1
+            ) AS page_number,
+            COALESCE(c.exam_hit_count, 0) AS hit_count,
+            COALESCE(c.matched_exam_titles, '{}') AS matched_exam_titles,
+            c.content
+     FROM document_chunks c
+     JOIN documents d ON d.id = c.document_id
+     WHERE c.user_id = $1
+       AND d.status = 'completed'
+       AND COALESCE(d.doc_category, 'lecture') = 'lecture'
+       AND COALESCE(c.exam_hit_count, 0) > 0${chunkCourseClause}
+     ORDER BY c.exam_hit_count DESC, c.chunk_index ASC
+     LIMIT 80;`,
+    chunkParams
+  );
+
+  const hotspots = buildPageHotspots(
+    hotChunksRes.rows.map((r) => ({
+      documentId: r.document_id,
+      documentTitle: r.document_title,
+      pageNumber: r.page_number,
+      hitCount: r.hit_count,
+      matchedExamTitles: r.matched_exam_titles,
+      content: r.content,
+    }))
+  );
+
+  return {
+    totalExamDocs,
+    hotspots,
   };
 }
 
