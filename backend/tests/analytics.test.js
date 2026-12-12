@@ -253,6 +253,134 @@ describe('Analytics Heatmap & Concept Graph API Tests', () => {
     });
   });
 
+  test('1 exam with 8 sub-questions and 8 lecture chunks on page 2 yields strict examHitCount = 1 for page 2 and cheat sheet cards', async () => {
+    const eightLectureChunks = Array.from({ length: 8 }, (_, idx) => ({
+      id: `lec-p2-c${idx + 1}`,
+      document_id: 'lec-doc-p2',
+      chunk_index: idx,
+      page_number: 2,
+      original_filename: 'ch2-stats.pdf',
+      content: `第 2 頁第 ${idx + 1} 段：型一錯誤與顯著水準定義`,
+      exam_hit_count: 1,
+    }));
+
+    const examQuestionsText = Array.from({ length: 8 }, (_, idx) => `${idx + 1}. 顯著水準題目 ${idx + 1}`).join('\n');
+
+    jest.spyOn(pool, 'query').mockImplementation(async (sql) => {
+      if (typeof sql === 'string' && sql.includes('COUNT(*)::int AS total_exams')) {
+        return { rowCount: 1, rows: [{ total_exams: 1 }] };
+      }
+      if (typeof sql === 'string' && sql.includes("doc_category = 'exam'") && sql.includes('FROM documents')) {
+        return {
+          rowCount: 1,
+          rows: [{ id: 'single-exam-1', original_filename: '112期中考.pdf', course_id: 'course-1' }],
+        };
+      }
+      if (typeof sql === 'string' && sql.includes("COALESCE(doc_category, 'lecture') = 'lecture'") && sql.includes('FROM documents')) {
+        return {
+          rowCount: 1,
+          rows: [{ id: 'lec-doc-p2', original_filename: 'ch2-stats.pdf', course_id: 'course-1' }],
+        };
+      }
+      if (typeof sql === 'string' && sql.includes('SET exam_hit_count = 0')) {
+        return { rowCount: 8, rows: [] };
+      }
+      if (typeof sql === 'string' && sql.includes('FROM document_chunks c') && sql.includes('JOIN documents d') && sql.includes('d.original_filename')) {
+        return { rowCount: 8, rows: eightLectureChunks };
+      }
+      if (typeof sql === 'string' && sql.includes('FROM document_chunks c') && sql.includes('JOIN documents d')) {
+        return {
+          rowCount: 1,
+          rows: [{ id: 'exam-c1', document_id: 'single-exam-1', content: examQuestionsText, original_filename: '112期中考.pdf' }],
+        };
+      }
+      if (typeof sql === 'string' && sql.includes('SELECT id, document_id') && sql.includes('FROM document_chunks')) {
+        return { rowCount: 8, rows: eightLectureChunks.map((c) => ({ id: c.id, document_id: c.document_id })) };
+      }
+      if (typeof sql === 'string' && sql.includes('SELECT id FROM cheat_sheets')) {
+        return { rowCount: 0, rows: [] };
+      }
+      if (typeof sql === 'string' && sql.includes('INSERT INTO cheat_sheets')) {
+        return {
+          rowCount: 1,
+          rows: [
+            {
+              id: 'cs-cap-1',
+              user_id: mockUserId,
+              course_id: 'course-1',
+              title: '單考卷去重大抄',
+              subtitle: '測試',
+              focus_mode: 'comprehensive',
+              sections_json: [
+                {
+                  heading: '假設檢定',
+                  type: 'cards',
+                  items: [
+                    {
+                      concept: '顯著水準',
+                      content: '$\\alpha$',
+                      tip: '',
+                      documentId: 'lec-doc-p2',
+                      documentTitle: 'ch2-stats.pdf',
+                      pageNumber: 2,
+                      examHitCount: 1,
+                    },
+                  ],
+                },
+              ],
+              updated_at: '2026-12-12T00:00:00Z',
+            },
+          ],
+        };
+      }
+      return { rowCount: 0, rows: [] };
+    });
+
+    jest.spyOn(searchService, 'searchChunks').mockResolvedValue(eightLectureChunks);
+
+    const heatmapRes = await request(authApp)
+      .post('/api/analytics/heatmap')
+      .send({ courseId: 'course-1' });
+
+    expect(heatmapRes.status).toBe(200);
+    expect(heatmapRes.body.data.totalExamDocs).toBe(1);
+    expect(heatmapRes.body.data.hotspots).toHaveLength(1);
+    expect(heatmapRes.body.data.hotspots[0].pageNumber).toBe(2);
+    expect(heatmapRes.body.data.hotspots[0].hitCount).toBe(1);
+
+    // 即使 LLM 試圖回傳灌水的 examHitCount: 8，系統也必須強制壓回真實考卷數 1
+    jest.spyOn(AiProviderAdapter.prototype, 'generateChatCompletion').mockResolvedValueOnce({
+      model: 'gemini-3.8-flash',
+      content: JSON.stringify({
+        title: '單考卷去重大抄',
+        subtitle: '測試',
+        sections: [
+          {
+            heading: '假設檢定',
+            type: 'cards',
+            items: [
+              {
+                concept: '顯著水準',
+                content: '$\\alpha$',
+                documentId: 'lec-doc-p2',
+                documentTitle: 'ch2-stats.pdf',
+                pageNumber: 2,
+                examHitCount: 8,
+              },
+            ],
+          },
+        ],
+      }),
+    });
+
+    const csRes = await request(authApp)
+      .post('/api/analytics/cheatsheet/generate')
+      .send({ courseId: 'course-1', apiKey: 'test-key' });
+
+    expect(csRes.status).toBe(200);
+    expect(csRes.body.data.sections[0].items[0].examHitCount).toBe(1);
+  });
+
   test('GET /api/analytics/heatmap/document/:documentId returns chunk heatmap data and 404 when missing', async () => {
     jest.spyOn(pool, 'query').mockImplementation(async (sql, params) => {
       if (typeof sql === 'string' && sql.includes('FROM documents') && params[0] === 'missing-doc') {

@@ -2,10 +2,49 @@ import { v4 as uuidv4 } from 'uuid';
 import { query } from '../db/index.js';
 import { resolveAiProvider, callCompletionWithRetry } from './aiService.js';
 import { safeParseLLMJson } from '../utils/jsonHelper.js';
+import { analyzeExamHeatmap } from './heatmapService.js';
 
 function normalizeCourseId(courseId) {
   if (!courseId || courseId === 'all' || courseId === 'uncategorized') return null;
   return courseId;
+}
+
+async function getTotalExamDocsCount({ userId, courseId = null }) {
+  const normalizedCourseId = normalizeCourseId(courseId);
+  const params = [userId];
+  let courseClause = '';
+  if (courseId === 'uncategorized') {
+    courseClause = ' AND course_id IS NULL';
+  } else if (normalizedCourseId) {
+    params.push(normalizedCourseId);
+    courseClause = ` AND course_id = $${params.length}`;
+  }
+  const res = await query(
+    `SELECT COUNT(*)::int AS total_exams
+     FROM documents
+     WHERE user_id = $1 AND status = 'completed' AND doc_category = 'exam'${courseClause};`,
+    params
+  );
+  if (res.rowCount > 0 && res.rows[0]?.total_exams !== undefined) {
+    return Math.max(0, Number(res.rows[0].total_exams));
+  }
+  return null;
+}
+
+function capSectionsExamHitCount(sections = [], totalExamDocs = null) {
+  if (!Array.isArray(sections) || totalExamDocs === null || totalExamDocs === undefined) {
+    return Array.isArray(sections) ? sections : [];
+  }
+  const cap = Math.max(0, Number(totalExamDocs));
+  return sections.map((sec) => ({
+    ...sec,
+    items: Array.isArray(sec.items)
+      ? sec.items.map((it) => ({
+          ...it,
+          examHitCount: Math.min(Math.max(0, Number(it.examHitCount || 0)), cap),
+        }))
+      : [],
+  }));
 }
 
 const FOCUS_INSTRUCTIONS = {
@@ -14,7 +53,7 @@ const FOCUS_INSTRUCTIONS = {
   comparisons: '易混淆對比與陷阱：優先彙整易混淆觀念比較（使用 Markdown 表格或對照卡片）、反例與解題陷阱。',
 };
 
-export function parseCheatSheetJson(rawText, fallbackChunks = []) {
+export function parseCheatSheetJson(rawText, fallbackChunks = [], totalExamDocs = null) {
   if (!rawText || typeof rawText !== 'string') {
     return null;
   }
@@ -29,12 +68,19 @@ export function parseCheatSheetJson(rawText, fallbackChunks = []) {
   if (!parsed || typeof parsed !== 'object') return null;
 
   const chunkByDocId = new Map();
+  const chunkByDocPage = new Map();
   for (const ch of fallbackChunks) {
     if (!chunkByDocId.has(ch.document_id)) {
       chunkByDocId.set(ch.document_id, ch);
     }
+    const pKey = `${ch.document_id}::${Number(ch.page_number || 1)}`;
+    const existing = chunkByDocPage.get(pKey);
+    if (!existing || Number(ch.exam_hit_count || 0) > Number(existing.exam_hit_count || 0)) {
+      chunkByDocPage.set(pKey, ch);
+    }
   }
   const defaultChunk = fallbackChunks[0] || {};
+  const cap = totalExamDocs !== null && totalExamDocs !== undefined ? Math.max(0, Number(totalExamDocs)) : null;
 
   const rawSections = Array.isArray(parsed.sections) ? parsed.sections : [];
   const sections = rawSections
@@ -43,11 +89,16 @@ export function parseCheatSheetJson(rawText, fallbackChunks = []) {
       const items = (Array.isArray(sec.items) ? sec.items : [])
         .filter((it) => it && (it.concept || it.content))
         .map((it) => {
-          const matchedChunk = chunkByDocId.get(it.documentId) || defaultChunk;
-          const docId = it.documentId || matchedChunk.document_id || null;
-          const docTitle = String(it.documentTitle || matchedChunk.original_filename || '講義').trim();
-          const pageNumber = Math.max(1, Number(it.pageNumber ?? matchedChunk.page_number ?? 1) || 1);
-          const examHitCount = Math.max(0, Number(it.examHitCount ?? matchedChunk.exam_hit_count ?? 0) || 0);
+          const matchedDocChunk = chunkByDocId.get(it.documentId) || defaultChunk;
+          const docId = it.documentId || matchedDocChunk.document_id || null;
+          const docTitle = String(it.documentTitle || matchedDocChunk.original_filename || '講義').trim();
+          const pageNumber = Math.max(1, Number(it.pageNumber ?? matchedDocChunk.page_number ?? 1) || 1);
+          const matchedPageChunk = chunkByDocPage.get(`${docId}::${pageNumber}`) || matchedDocChunk;
+          const rawHitCount = Math.max(
+            0,
+            Number(matchedPageChunk.exam_hit_count ?? it.examHitCount ?? 0) || 0
+          );
+          const examHitCount = cap !== null ? Math.min(rawHitCount, cap) : rawHitCount;
 
           return {
             concept: String(it.concept || '重點概念').trim(),
@@ -179,13 +230,14 @@ export async function getCheatSheet({ userId, courseId = null }) {
   }
 
   const row = res.rows[0];
+  const totalExamDocs = await getTotalExamDocsCount({ userId, courseId });
   return {
     id: row.id,
     courseId: row.course_id,
     title: row.title,
     subtitle: row.subtitle,
     focusMode: row.focus_mode,
-    sections: row.sections_json || [],
+    sections: capSectionsExamHitCount(row.sections_json || [], totalExamDocs),
     updatedAt: row.updated_at,
   };
 }
@@ -224,7 +276,9 @@ export async function generateCheatSheet({
     ? 'COALESCE(c.exam_hit_count, 0) DESC, d.created_at DESC, c.chunk_index ASC'
     : 'd.created_at DESC, c.chunk_index ASC';
 
-  const chunksRes = await query(
+  const totalExamDocs = await getTotalExamDocsCount({ userId, courseId });
+
+  const fetchChunks = () => query(
     `SELECT c.id, c.document_id, c.chunk_index, c.content,
             COALESCE(
               c.page_number,
@@ -246,6 +300,8 @@ export async function generateCheatSheet({
     params
   );
 
+  let chunksRes = await fetchChunks();
+
   if (chunksRes.rowCount === 0) {
     const err = new Error('目前選定範圍內尚無已解析的講義內容，無法生成考前大抄');
     err.code = 'NO_CHUNKS_FOUND';
@@ -253,7 +309,21 @@ export async function generateCheatSheet({
     throw err;
   }
 
-  const chunks = chunksRes.rows;
+  // 若偵測到舊版未去重的 exam_hit_count > 考卷總份數，自動重新執行單份考卷去重熱力圖掃描
+  if (
+    totalExamDocs !== null
+    && chunksRes.rows.some((c) => Number(c.exam_hit_count || 0) > totalExamDocs)
+  ) {
+    await analyzeExamHeatmap({ userId, courseId: normalizedCourseId || courseId });
+    chunksRes = await fetchChunks();
+  }
+
+  const chunks = chunksRes.rows.map((c) => ({
+    ...c,
+    exam_hit_count: totalExamDocs !== null
+      ? Math.min(Math.max(0, Number(c.exam_hit_count || 0)), totalExamDocs)
+      : Math.max(0, Number(c.exam_hit_count || 0)),
+  }));
   const contextText = chunks
     .map((c, idx) => (
       `[素材 ${idx + 1}] documentId="${c.document_id}" documentTitle="${c.original_filename}" pageNumber=${c.page_number} examHitCount=${c.exam_hit_count}\n${c.content.slice(0, 520)}`
@@ -274,7 +344,7 @@ export async function generateCheatSheet({
 1. 只回傳純 JSON 物件，禁止任何 Markdown 圍欄以外的多餘文字。
 2. 所有數學公式與變數代號（包含標題 \`heading\`、\`concept\`、\`content\` 與提示欄 \`tip\`）一律使用成對的標準 LaTeX \`$...$\` 包裹，嚴禁出現未成對的 \`$\` 符號；不等號一律用 \`\\neq\`、小於等於 \`\\leq\`、大於等於 \`\\geq\`（嚴禁寫 \`/=\`、\`!=\`、\`<=\`、\`>=\`）。
 3. **符號可讀性**：標題或公式中若出現代號（如 \`$c$\`、\`$\\alpha$\`、\`$T$\`、\`$S^2$\`），必須在標題或首句寫明其中文意義（例如寫成「臨界值 $c$（拒絕 $H_0$ 的門檻）的決定」），避免只寫單一字母代號。
-4. 每張卡片必須精確填入對應素材的 \`documentId\`、\`documentTitle\`、\`pageNumber\` 與 \`examHitCount\`。
+4. 每張卡片必須精確填入對應素材的 \`documentId\`、\`documentTitle\`、\`pageNumber\` 與 \`examHitCount\`。每個素材的 \`examHitCount\` 為系統實測去重後的歷屆考卷數，嚴禁自行編造、加總或放大此數字（目前範圍內共有 ${totalExamDocs !== null ? totalExamDocs : '若干'} 份歷屆考卷，任何卡片的 \`examHitCount\` 絕不可超過考卷總份數）。
 JSON 格式如下：
 {
   "title": "大抄主標題",
@@ -308,7 +378,7 @@ JSON 格式如下：
     responseFormat: { type: 'json_object' },
   });
 
-  let parsed = parseCheatSheetJson(aiResult.content, chunks);
+  let parsed = parseCheatSheetJson(aiResult.content, chunks, totalExamDocs);
   if (!parsed) {
     console.warn('[CheatSheet Service] Initial LLM JSON parse failed, retrying once with temperature=0.2...');
     aiResult = await callCompletionWithRetry(provider, {
@@ -320,7 +390,7 @@ JSON 格式如下：
       maxTokens: 4096,
       responseFormat: { type: 'json_object' },
     });
-    parsed = parseCheatSheetJson(aiResult.content, chunks);
+    parsed = parseCheatSheetJson(aiResult.content, chunks, totalExamDocs);
   }
 
   if (!parsed) {

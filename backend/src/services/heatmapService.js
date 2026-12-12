@@ -158,8 +158,10 @@ export async function analyzeExamHeatmap({ userId, courseId = null }) {
     }
   }
 
+  const totalExamDocs = examDocs.length;
+
   for (const [chunkId, entry] of chunkHitsMap.entries()) {
-    const hitCount = entry.examDocIds.size;
+    const hitCount = Math.min(entry.examDocIds.size, totalExamDocs);
     await query(
       `UPDATE document_chunks
        SET exam_hit_count = $1, matched_exam_titles = $2
@@ -213,7 +215,7 @@ export async function analyzeExamHeatmap({ userId, courseId = null }) {
       chunkIndex: entry.chunk.chunk_index,
       pageNumber: entry.chunk.page_number ?? null,
       content: entry.chunk.content,
-      examHitCount: entry.examDocIds.size,
+      examHitCount: Math.min(entry.examDocIds.size, totalExamDocs),
       matchedExamTitles: Array.from(entry.titles),
     }));
 
@@ -222,10 +224,11 @@ export async function analyzeExamHeatmap({ userId, courseId = null }) {
       documentId: entry.chunk.document_id,
       documentTitle: entry.chunk.original_filename,
       pageNumber: entry.chunk.page_number ?? 1,
-      hitCount: entry.examDocIds.size,
+      hitCount: Math.min(entry.examDocIds.size, totalExamDocs),
       content: entry.chunk.content,
       matchedExamTitles: Array.from(entry.titles),
-    }))
+    })),
+    totalExamDocs
   );
 
   return {
@@ -241,10 +244,12 @@ export async function analyzeExamHeatmap({ userId, courseId = null }) {
 /**
  * 將切片命中結果依 (documentId, pageNumber) 聚合為頁面熱點清單（已對單份考卷去重）
  */
-export function buildPageHotspots(rows = []) {
+export function buildPageHotspots(rows = [], maxExamDocs = null) {
+  const cap = maxExamDocs !== null && maxExamDocs !== undefined ? Math.max(0, Number(maxExamDocs)) : null;
   const pageMap = new Map();
   for (const row of rows) {
-    const hitCount = Number(row.hitCount || 0);
+    let hitCount = Number(row.hitCount || 0);
+    if (cap !== null) hitCount = Math.min(hitCount, cap);
     if (hitCount <= 0) continue;
     const docId = row.documentId;
     const pageNum = Math.max(1, Number(row.pageNumber) || 1);
@@ -263,7 +268,8 @@ export function buildPageHotspots(rows = []) {
       if (Array.isArray(row.matchedExamTitles)) {
         row.matchedExamTitles.forEach((t) => existing.matchedTitles.add(t));
       }
-      existing.hitCount = Math.max(existing.hitCount, hitCount, existing.matchedTitles.size);
+      const nextCount = Math.max(existing.hitCount, hitCount, existing.matchedTitles.size);
+      existing.hitCount = cap !== null ? Math.min(nextCount, cap) : nextCount;
     }
   }
 
@@ -273,7 +279,7 @@ export function buildPageHotspots(rows = []) {
       documentId: item.documentId,
       documentTitle: item.documentTitle,
       pageNumber: item.pageNumber,
-      hitCount: item.hitCount,
+      hitCount: cap !== null ? Math.min(item.hitCount, cap) : item.hitCount,
       matchedExamTitles: Array.from(item.matchedTitles),
       snippet: item.snippet,
     }));
@@ -341,7 +347,8 @@ export async function getCourseHeatmap({ userId, courseId = null }) {
       hitCount: r.hit_count,
       matchedExamTitles: r.matched_exam_titles,
       content: r.content,
-    }))
+    })),
+    totalExamDocs
   );
 
   return {
