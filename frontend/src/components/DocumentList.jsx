@@ -160,17 +160,28 @@ export default function DocumentList({
   );
 
   function getStatusBadge(status, progress) {
+    const baseStyle = {
+      display: 'inline-flex',
+      alignItems: 'center',
+      justifyContent: 'center',
+      whiteSpace: 'nowrap',
+      flexShrink: 0,
+      padding: '3px 10px',
+      borderRadius: '9999px',
+      fontSize: '0.75rem',
+      fontWeight: 600,
+    };
     switch (status) {
       case 'completed':
-        return <span style={{ backgroundColor: 'var(--success-bg)', color: 'var(--success)', padding: '0.2rem 0.5rem', borderRadius: '4px', fontSize: '0.75rem', fontWeight: 600 }}>已就緒</span>;
+        return <span style={{ ...baseStyle, backgroundColor: 'var(--success-bg)', color: 'var(--success)' }}>已就緒</span>;
       case 'processing':
-        return <span style={{ backgroundColor: 'var(--warning-bg)', color: 'var(--warning)', padding: '0.2rem 0.5rem', borderRadius: '4px', fontSize: '0.75rem', fontWeight: 600 }}>解析中{typeof progress === 'number' && progress > 0 ? ` ${progress}%` : ''}</span>;
+        return <span style={{ ...baseStyle, backgroundColor: 'var(--warning-bg)', color: 'var(--warning)' }}>解析中{typeof progress === 'number' && progress > 0 ? ` ${progress}%` : ''}</span>;
       case 'failed':
-        return <span style={{ backgroundColor: 'var(--danger-bg)', color: 'var(--danger)', padding: '0.2rem 0.5rem', borderRadius: '4px', fontSize: '0.75rem', fontWeight: 600 }}>解析失敗</span>;
+        return <span style={{ ...baseStyle, backgroundColor: 'var(--danger-bg)', color: 'var(--danger)' }}>解析失敗</span>;
       case 'cancelled':
-        return <span style={{ backgroundColor: 'var(--surface-muted)', color: 'var(--text-muted)', padding: '0.2rem 0.5rem', borderRadius: '4px', fontSize: '0.75rem', fontWeight: 600 }}>已取消</span>;
+        return <span style={{ ...baseStyle, backgroundColor: 'var(--surface-muted)', color: 'var(--text-muted)' }}>已取消</span>;
       default:
-        return <span style={{ backgroundColor: 'var(--primary-light)', color: 'var(--primary)', padding: '0.2rem 0.5rem', borderRadius: '4px', fontSize: '0.75rem', fontWeight: 600 }}>等待處理 (pending)</span>;
+        return <span style={{ ...baseStyle, backgroundColor: 'var(--primary-light)', color: 'var(--primary)' }}>等待處理 (pending)</span>;
     }
   }
 
@@ -282,7 +293,7 @@ export default function DocumentList({
                 <th style={{ padding: '0.75rem 0.5rem' }}>檔案名稱與分類標籤</th>
                 <th style={{ padding: '0.75rem 0.5rem' }}>格式</th>
                 <th style={{ padding: '0.75rem 0.5rem' }}>大小</th>
-                <th style={{ padding: '0.75rem 0.5rem' }}>狀態</th>
+                <th style={{ padding: '0.75rem 0.5rem', minWidth: '84px', whiteSpace: 'nowrap' }}>狀態</th>
                 <th style={{ padding: '0.75rem 0.5rem' }}>上傳時間</th>
                 <th style={{ padding: '0.75rem 0.5rem', textAlign: 'right' }}>操作</th>
               </tr>
@@ -392,7 +403,7 @@ export default function DocumentList({
                     <td style={{ padding: '0.75rem 0.5rem', color: 'var(--text-muted)' }}>
                       {(doc.file_size / 1024).toFixed(1)} KB
                     </td>
-                    <td style={{ padding: '0.75rem 0.5rem' }}>
+                    <td style={{ padding: '0.75rem 0.5rem', minWidth: '84px', whiteSpace: 'nowrap' }}>
                       {getStatusBadge(doc.status, doc.processing_progress)}
                     </td>
                     <td style={{ padding: '0.75rem 0.5rem', color: 'var(--text-muted)', fontSize: '0.8rem' }}>
