@@ -110,13 +110,14 @@ export function ImportToNotebookModal({ isOpen, onClose, contentToImport = '', c
       formData.append('docCategory', 'note');
       formData.append('tags', 'AI學習筆記');
 
-      const uploadRes = await apiFetch('/api/documents/upload', {
+      const uploadRes = await apiFetch('/api/notebooks/upload-background', {
         method: 'POST',
         body: formData,
       });
       const uploadJson = await safeParseJsonResponse(uploadRes);
-      if (!uploadJson.success || !uploadJson.data?.id) {
-        throw new Error(uploadJson?.error?.message || '上傳筆記 PDF 至講義庫失敗');
+      const uploadedDocId = uploadJson.data?.id || uploadJson.data?.document?.id;
+      if (!uploadJson.success || !uploadedDocId) {
+        throw new Error(uploadJson?.error?.message || '上傳筆記本底圖失敗');
       }
 
       const pageNumbers = Array.from({ length: Math.max(1, pageCount) }, (_, idx) => idx + 1);
@@ -124,7 +125,7 @@ export function ImportToNotebookModal({ isOpen, onClose, contentToImport = '', c
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          documentId: uploadJson.data.id,
+          documentId: uploadedDocId,
           pageNumbers,
           insertMode: 'pages',
         }),

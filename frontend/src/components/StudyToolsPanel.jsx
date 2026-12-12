@@ -111,70 +111,7 @@ export default function StudyToolsPanel({ courses = [], onDocumentsChanged, onOp
         const pdfFilename = `${(noteWithSources.title || `AI學習筆記_${safeCourse}_${dateStr}`).replace(/[\\/:*?"<>|]/g, '_')}.pdf`;
 
         const { blob, pageCount } = await exportElementToPdfBlob(pdfPrintRef.current, pdfFilename);
-        const pdfFile = new File([blob], pdfFilename, { type: 'application/pdf' });
-        const formData = new FormData();
-        formData.append('file', pdfFile);
-        if (effectiveCourseId) {
-          formData.append('courseId', effectiveCourseId);
-        }
-        formData.append('docCategory', 'note');
-        formData.append('tags', 'AI學習筆記');
-
-        const uploadRes = await apiFetch('/api/documents/upload', {
-          method: 'POST',
-          body: formData,
-        });
-        const uploadJson = await safeParseJsonResponse(uploadRes);
-
-        if (!uploadJson.success || !uploadJson.data?.id) {
-          throw new Error(uploadJson?.error?.message || uploadJson?.message || '生成的 PDF 上傳至講義庫失敗');
-        }
-
-        const uploadedDocId = uploadJson.data.id;
-
-        // 立即刷新本地與全站講義列表
-        try {
-          const refreshRes = await apiFetch('/api/documents?page=1&limit=100');
-          const refreshJson = await safeParseJsonResponse(refreshRes);
-          if (refreshJson.success) {
-            setDocuments(refreshJson.data?.items || []);
-          }
-        } catch {
-          // ignore refresh error
-        }
-        if (onDocumentsChanged) onDocumentsChanged();
-
-        const nbRes = await apiFetch('/api/notebooks', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            title: noteWithSources.title || pdfFilename.replace(/\.pdf$/i, ''),
-            courseId: effectiveCourseId,
-            paperTemplate: 'blank',
-          }),
-        });
-        const nbJson = await safeParseJsonResponse(nbRes);
-        if (!nbJson.success || !nbJson.data?.id) {
-          throw new Error(nbJson?.error?.message || nbJson?.message || '建立手寫筆記本失敗');
-        }
-
-        const pageNumbers = Array.from({ length: Math.max(1, pageCount) }, (_, idx) => idx + 1);
-        const importRes = await apiFetch(`/api/notebooks/${nbJson.data.id}/import-document`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            documentId: uploadedDocId,
-            pageNumbers,
-            insertMode: 'pages',
-          }),
-        });
-        const importJson = await safeParseJsonResponse(importRes);
-        if (!importJson.success) {
-          throw new Error(importJson?.error?.message || importJson?.message || '匯入手寫筆記本分頁失敗');
-        }
-
         setNoteSyncBanner({
-          notebookId: nbJson.data.id,
           pdfUrl: URL.createObjectURL(blob),
           pdfFilename,
           pageCount,
@@ -450,10 +387,10 @@ export default function StudyToolsPanel({ courses = [], onDocumentsChanged, onOp
             flexWrap: 'wrap',
           }}>
             <div style={{ fontSize: '0.82rem', fontWeight: 600, color: 'var(--success)' }}>
-              ✅ 已生成 {noteSyncBanner.pageCount} 頁 PDF（{noteSyncBanner.pdfFilename}），並同步加入「我的講義與檔案列表」與「手寫筆記本」
+              ✅ 已生成 {noteSyncBanner.pageCount} 頁學習筆記 PDF（{noteSyncBanner.pdfFilename}），並存入下方「📚 學習筆記庫」！
             </div>
             <div style={{ display: 'inline-flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-              {onOpenNotebook && (
+              {noteSyncBanner.notebookId && onOpenNotebook && (
                 <button
                   type="button"
                   className="primary"

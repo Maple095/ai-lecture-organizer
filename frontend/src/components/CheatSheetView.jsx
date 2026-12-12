@@ -374,13 +374,13 @@ export default function CheatSheetView({
       if (selectedCourseId) formData.append('courseId', selectedCourseId);
       formData.append('tags', '考前大抄');
 
-      const uploadRes = await apiFetch('/api/documents/upload', {
+      const uploadRes = await apiFetch('/api/notebooks/upload-background', {
         method: 'POST',
         body: formData,
       });
       const uploadData = await safeParseJsonResponse(uploadRes);
       if (!uploadData?.success) {
-        throw new Error(uploadData?.message || '上傳大抄 PDF 失敗');
+        throw new Error(uploadData?.message || '上傳大抄底圖失敗');
       }
       const docId = uploadData.data?.document?.id || uploadData.data?.id;
       if (!docId) throw new Error('無法取得上傳文件 ID');

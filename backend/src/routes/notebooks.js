@@ -1,5 +1,10 @@
 import { Router } from 'express';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import multer from 'multer';
 import { requireAuth } from '../middlewares/auth.js';
+import { uploadDocument, sanitizeFilename } from '../services/documentService.js';
 import {
   listNotebooks,
   createNotebook,
@@ -16,12 +21,59 @@ import { successResponse, errorResponse } from '../utils/response.js';
 const router = Router();
 router.use(requireAuth);
 
+const notebookAssetUpload = multer({
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => cb(null, os.tmpdir()),
+    filename: (_req, file, cb) => {
+      const ext = path.extname(file.originalname || '').toLowerCase();
+      cb(null, `nb-asset-${Date.now()}-${Math.random().toString(36).slice(2, 10)}${ext}`);
+    },
+  }),
+  limits: { fileSize: 50 * 1024 * 1024 },
+});
+
+function handleAssetUpload(req, res, next) {
+  notebookAssetUpload.single('file')(req, res, (err) => {
+    if (err) {
+      return errorResponse(res, err.code || 'UPLOAD_ERROR', err.message || '筆記本底圖上傳失敗', 400);
+    }
+    next();
+  });
+}
+
 function handleNotebookError(res, err, next) {
   if (err.status) {
     return errorResponse(res, err.code, err.message, err.status);
   }
   return next(err);
 }
+
+/**
+ * @route POST /api/notebooks/upload-background
+ * @desc 上傳手寫筆記本專用 PDF／圖片底圖資產（不進入講義庫、不執行 OCR 與 RAG 切片）
+ */
+router.post('/upload-background', handleAssetUpload, async (req, res, next) => {
+  try {
+    if (req.file?.originalname) {
+      req.file.originalname = sanitizeFilename(req.file.originalname);
+    }
+    const document = await uploadDocument({
+      userId: req.user.id,
+      file: req.file,
+      courseId: req.body?.courseId || null,
+      tags: ['筆記本底圖'],
+      docCategory: 'note',
+      isNotebookAsset: true,
+    });
+    return successResponse(res, { id: document.id, document }, 201, '筆記本底圖已上傳');
+  } catch (err) {
+    return handleNotebookError(res, err, next);
+  } finally {
+    if (req.file?.path) {
+      await fs.promises.unlink(req.file.path).catch(() => {});
+    }
+  }
+});
 
 router.get('/', async (req, res, next) => {
   try {

@@ -242,6 +242,9 @@ ALTER TABLE "notebook_pages" ADD COLUMN IF NOT EXISTS "background_doc_id" uuid R
 ALTER TABLE "notebook_pages" ADD COLUMN IF NOT EXISTS "background_page_number" integer;
 ALTER TABLE "notebook_pages" ADD COLUMN IF NOT EXISTS "background_image_url" text;
 
+-- 隔離手寫筆記本專用底圖資產（不出現在講義列表、不執行 OCR 與 RAG 切片）
+ALTER TABLE "documents" ADD COLUMN IF NOT EXISTS "is_notebook_asset" boolean DEFAULT false;
+
 -- 考前大抄 (A4 考前急救單) 資料表
 CREATE TABLE IF NOT EXISTS "cheat_sheets" (
   "id" uuid PRIMARY KEY DEFAULT gen_random_uuid(),

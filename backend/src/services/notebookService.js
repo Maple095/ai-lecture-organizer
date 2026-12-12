@@ -1,5 +1,37 @@
 import { v4 as uuidv4 } from 'uuid';
 import { query } from '../db/index.js';
+import { storageAdapter } from '../storage/index.js';
+
+async function cleanupOrphanedNotebookAssets(docIds = [], userId) {
+  const uniqueIds = Array.from(new Set((docIds || []).filter(Boolean)));
+  for (const docId of uniqueIds) {
+    try {
+      const res = await query(
+        `SELECT id, storage_path
+         FROM documents d
+         WHERE d.id = $1
+           AND d.user_id = $2
+           AND d.is_notebook_asset IS TRUE
+           AND NOT EXISTS (
+             SELECT 1 FROM notebook_pages p WHERE p.background_doc_id = d.id
+           );`,
+        [docId, userId]
+      );
+      if (res.rowCount > 0) {
+        const asset = res.rows[0];
+        if (asset.storage_path) {
+          await storageAdapter.deleteFile(asset.storage_path);
+        }
+        await query(
+          'DELETE FROM documents WHERE id = $1 AND user_id = $2 AND is_notebook_asset IS TRUE;',
+          [docId, userId]
+        );
+      }
+    } catch (err) {
+      console.warn(`[Notebook Asset Cleanup Warning] docId=${docId}:`, err.message);
+    }
+  }
+}
 
 const VALID_TEMPLATES = new Set(['blank', 'lined', 'grid', 'dotted', 'cornell']);
 
@@ -116,6 +148,15 @@ export async function updateNotebook({ id, userId, title, courseId, coverColor, 
 }
 
 export async function deleteNotebook({ id, userId }) {
+  const assetRes = await query(
+    `SELECT DISTINCT p.background_doc_id
+     FROM notebook_pages p
+     JOIN notebooks n ON n.id = p.notebook_id
+     WHERE n.id = $1 AND n.user_id = $2 AND p.background_doc_id IS NOT NULL;`,
+    [id, userId]
+  );
+  const candidateDocIds = assetRes.rows.map((r) => r.background_doc_id).filter(Boolean);
+
   const res = await query(
     'DELETE FROM notebooks WHERE id = $1 AND user_id = $2 RETURNING id;',
     [id, userId]
@@ -126,6 +167,8 @@ export async function deleteNotebook({ id, userId }) {
     err.status = 404;
     throw err;
   }
+
+  await cleanupOrphanedNotebookAssets(candidateDocIds, userId);
   return { deletedId: id };
 }
 
@@ -248,7 +291,7 @@ export async function updateNotebookPage({
 
 export async function deleteNotebookPage({ pageId, userId }) {
   const checkRes = await query(
-    `SELECT p.id, p.notebook_id
+    `SELECT p.id, p.notebook_id, p.background_doc_id
      FROM notebook_pages p
      JOIN notebooks n ON n.id = p.notebook_id
      WHERE p.id = $1 AND n.user_id = $2;`,
@@ -262,6 +305,7 @@ export async function deleteNotebookPage({ pageId, userId }) {
   }
 
   const notebookId = checkRes.rows[0].notebook_id;
+  const bgDocId = checkRes.rows[0].background_doc_id;
   const countRes = await query(
     'SELECT COUNT(*)::int AS cnt FROM notebook_pages WHERE notebook_id = $1;',
     [notebookId]
@@ -275,6 +319,9 @@ export async function deleteNotebookPage({ pageId, userId }) {
 
   await query('DELETE FROM notebook_pages WHERE id = $1;', [pageId]);
   await query('UPDATE notebooks SET updated_at = NOW() WHERE id = $1;', [notebookId]);
+  if (bgDocId) {
+    await cleanupOrphanedNotebookAssets([bgDocId], userId);
+  }
   return { deletedPageId: pageId, notebookId };
 }
 

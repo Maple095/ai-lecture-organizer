@@ -150,7 +150,7 @@ export function normalizeDocCategory(docCategory, filename = '', tags = []) {
  * @param {string} [params.docCategory] - 'lecture' 或 'exam'
  * @returns {Promise<Object>} 建立之 Document 資料表物件
  */
-export async function uploadDocument({ userId, file, courseId = null, tags = [], docCategory = null }) {
+export async function uploadDocument({ userId, file, courseId = null, tags = [], docCategory = null, isNotebookAsset = false }) {
   if (!file) {
     const err = new Error('請選擇要上傳的檔案');
     err.code = 'NO_FILE_PROVIDED';
@@ -221,16 +221,19 @@ export async function uploadDocument({ userId, file, courseId = null, tags = [],
     }
   }
 
+  const initialStatus = isNotebookAsset ? 'completed' : 'pending';
+  const initialProgress = isNotebookAsset ? 100 : 0;
+
   // 4. 寫入 documents 資料表（一般小檔同步存 BYTEA，大型影音僅保留磁碟串流路徑）
   const insertSql = `
     INSERT INTO documents (
       id, user_id, course_id, original_filename, storage_path, file_size,
-      mime_type, file_extension, checksum_sha256, status, processing_version,
-      retry_count, reprocess_count, tags, file_data, doc_category
-    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending', 1, 0, 0, $10, $11, $12)
+      mime_type, file_extension, checksum_sha256, status, processing_progress,
+      processing_version, retry_count, reprocess_count, tags, file_data, doc_category, is_notebook_asset
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 1, 0, 0, $12, $13, $14, $15)
     RETURNING id, user_id, course_id, original_filename, storage_path, file_size,
               mime_type, file_extension, checksum_sha256, status, processing_version,
-              tags, doc_category, created_at, updated_at;
+              tags, doc_category, is_notebook_asset, created_at, updated_at;
   `;
 
   try {
@@ -244,9 +247,12 @@ export async function uploadDocument({ userId, file, courseId = null, tags = [],
       mimeType,
       ext,
       saveResult.checksum,
+      initialStatus,
+      initialProgress,
       normalizedTags,
       dbFileData,
       resolvedDocCategory,
+      Boolean(isNotebookAsset),
     ]);
     return res.rows[0];
   } catch (err) {
@@ -282,7 +288,7 @@ export async function listDocuments({
   const l = Math.min(100, Math.max(1, parseInt(limit, 10) || 20));
   const offset = (p - 1) * l;
 
-  const conditions = ['user_id = $1'];
+  const conditions = ['user_id = $1', '(is_notebook_asset IS FALSE OR is_notebook_asset IS NULL)'];
   const params = [userId];
 
   if (courseId === 'uncategorized') {
