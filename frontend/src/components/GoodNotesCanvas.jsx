@@ -518,6 +518,8 @@ export default function GoodNotesCanvas({
   }
 
   const isCanvasActive = activeTool === 'pen' || activeTool === 'highlighter' || activeTool === 'eraser';
+  const hasDocBackground = Boolean(isBgPdf || (isBgImage && backgroundDocId));
+  const effectiveTemplate = hasDocBackground ? 'blank' : paperTemplate;
 
   return (
     <div
@@ -542,12 +544,12 @@ export default function GoodNotesCanvas({
           transform: `scale(${zoom})`,
           transformOrigin: 'top left',
           position: 'relative',
-          backgroundColor: paperDarkMode ? '#1e293b' : '#fffef9',
-          color: paperDarkMode ? '#f1f5f9' : '#0f172a',
+          backgroundColor: hasDocBackground ? '#ffffff' : (paperDarkMode ? '#1e293b' : '#fffef9'),
+          color: hasDocBackground ? '#0f172a' : (paperDarkMode ? '#f1f5f9' : '#0f172a'),
           cursor: activeTool === 'textbox' ? 'text' : 'default',
         }}
       >
-        {/* 底層 0：講義／PDF 背景頁與紙張底紋模板 */}
+        {/* 底層 0：講義／PDF 背景頁與紙張底紋模板（含背景底圖時強制使用 blank 範本，避免康乃爾欄線干擾） */}
         {isBgPdf && (
           <canvas
             ref={bgCanvasRef}
@@ -569,7 +571,7 @@ export default function GoodNotesCanvas({
             }}
           />
         )}
-        {renderPaperBackground(paperTemplate, paperDarkMode)}
+        {renderPaperBackground(effectiveTemplate, paperDarkMode)}
 
         {/* 下層 1：可自由拖曳與編輯的 Markdown / LaTeX 文字方塊層 */}
         <div style={{ position: 'absolute', inset: 0, zIndex: 2 }}>
@@ -689,8 +691,12 @@ export default function GoodNotesCanvas({
                     )}
                   </div>
                 ) : (
-                  <div style={{ fontSize: '0.84rem', lineHeight: 1.6 }} onDoubleClick={() => setEditingBlockId(block.id)}>
-                    <MarkdownRenderer content={block.content} />
+                  <div
+                    className={paperDarkMode ? '' : 'pdf-export-sheet'}
+                    style={{ fontSize: '0.84rem', lineHeight: 1.6, width: '100%' }}
+                    onDoubleClick={() => setEditingBlockId(block.id)}
+                  >
+                    <MarkdownRenderer content={block.content} printMode={!paperDarkMode} />
                   </div>
                 )}
               </div>

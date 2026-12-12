@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { apiFetch } from '../utils/api';
+import { exportElementToPdfBlob } from '../utils/notePdfGenerator';
+import MarkdownRenderer from './MarkdownRenderer';
 import GoodNotesCanvas from './GoodNotesCanvas';
 import ImportLectureModal from './ImportLectureModal';
 
@@ -38,6 +40,7 @@ export function ImportToNotebookModal({ isOpen, onClose, contentToImport = '', c
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const pdfContainerRef = useRef(null);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -72,17 +75,16 @@ export function ImportToNotebookModal({ isOpen, onClose, contentToImport = '', c
       setError('');
 
       let targetNotebookId = selectedNotebookId;
-      let targetPage = null;
+      const resolvedTitle = newTitle.trim() || 'AI 重點手寫筆記本';
 
       if (!targetNotebookId || targetNotebookId === '__new__') {
-        const title = newTitle.trim() || 'AI 重點手寫筆記本';
         const createRes = await apiFetch('/api/notebooks', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            title,
+            title: resolvedTitle,
             courseId: courses[0]?.id || null,
-            paperTemplate: 'cornell',
+            paperTemplate: 'blank',
           }),
         });
         const createJson = await createRes.json();
@@ -90,51 +92,49 @@ export function ImportToNotebookModal({ isOpen, onClose, contentToImport = '', c
           throw new Error(createJson.error?.message || '建立筆記本失敗');
         }
         targetNotebookId = createJson.data.id;
-        targetPage = createJson.data.initialPage;
-      } else {
-        const pagesRes = await apiFetch(`/api/notebooks/${targetNotebookId}/pages`);
-        const pagesJson = await pagesRes.json();
-        if (!pagesRes.ok || !pagesJson.success) {
-          throw new Error(pagesJson.error?.message || '讀取筆記本頁面失敗');
-        }
-        const pages = pagesJson.data?.pages || [];
-        targetPage = pages[pages.length - 1] || null;
-        if (!targetPage) {
-          const addRes = await apiFetch(`/api/notebooks/${targetNotebookId}/pages`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({}),
-          });
-          const addJson = await addRes.json();
-          targetPage = addJson.data;
-        }
       }
 
-      const existingBlocks = Array.isArray(targetPage.text_blocks_json) ? targetPage.text_blocks_json : [];
-      const offsetY = 48 + (existingBlocks.length % 4) * 90;
-      const newBlock = {
-        id: `tb_${Date.now()}`,
-        x: targetPage.paper_template === 'cornell' ? 236 : 48,
-        y: offsetY,
-        width: targetPage.paper_template === 'cornell' ? 520 : 680,
-        content: contentToImport.trim(),
-      };
+      await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 120)));
+      if (!pdfContainerRef.current) {
+        throw new Error('找不到 PDF 排版容器，請重試');
+      }
 
-      const saveRes = await apiFetch(`/api/notebooks/pages/${targetPage.id}`, {
-        method: 'PUT',
+      const dateStr = new Date().toISOString().slice(0, 10);
+      const safeName = resolvedTitle.replace(/[\\/:*?"<>|]/g, '_');
+      const pdfFilename = `${safeName}_${dateStr}.pdf`;
+      const { blob, pageCount } = await exportElementToPdfBlob(pdfContainerRef.current, pdfFilename);
+
+      const formData = new FormData();
+      formData.append('file', new File([blob], pdfFilename, { type: 'application/pdf' }));
+      if (courses[0]?.id) formData.append('courseId', courses[0].id);
+      formData.append('docCategory', 'note');
+      formData.append('tags', 'AI學習筆記');
+
+      const uploadRes = await apiFetch('/api/documents/upload', {
+        method: 'POST',
+        body: formData,
+      });
+      const uploadJson = await uploadRes.json();
+      if (!uploadRes.ok || !uploadJson.success || !uploadJson.data?.id) {
+        throw new Error(uploadJson?.error?.message || '上傳筆記 PDF 至講義庫失敗');
+      }
+
+      const pageNumbers = Array.from({ length: Math.max(1, pageCount) }, (_, idx) => idx + 1);
+      const importRes = await apiFetch(`/api/notebooks/${targetNotebookId}/import-document`, {
+        method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          paperTemplate: targetPage.paper_template,
-          strokesJson: targetPage.strokes_json || [],
-          textBlocksJson: [...existingBlocks, newBlock],
+          documentId: uploadJson.data.id,
+          pageNumbers,
+          insertMode: 'pages',
         }),
       });
-      const saveJson = await saveRes.json();
-      if (!saveRes.ok || !saveJson.success) {
-        throw new Error(saveJson.error?.message || '匯入文字方塊失敗');
+      const importJson = await importRes.json();
+      if (!importRes.ok || !importJson.success) {
+        throw new Error(importJson.error?.message || '匯入多頁筆記至手寫筆記本失敗');
       }
 
-      if (onImported) onImported(targetNotebookId, targetPage.id);
+      if (onImported) onImported(targetNotebookId, importJson.data?.pages?.[0]?.id);
       onClose();
     } catch (err) {
       setError(err.message);
@@ -175,7 +175,7 @@ export function ImportToNotebookModal({ isOpen, onClose, contentToImport = '', c
         <form onSubmit={handleConfirm} style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
           <div>
             <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: 'var(--text-muted)', marginBottom: '0.3rem' }}>
-              選擇目標筆記本（將自動新增為可拖曳的 Markdown / LaTeX 文字方塊）
+              選擇目標筆記本（將自動轉為純白底多頁 A4 PDF 底圖分頁匯入）
             </label>
             {loading ? (
               <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>載入筆記本清單中...</div>
@@ -221,10 +221,39 @@ export function ImportToNotebookModal({ isOpen, onClose, contentToImport = '', c
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
             <button type="button" className="secondary" onClick={onClose}>取消</button>
             <button type="submit" className="primary" disabled={submitting}>
-              {submitting ? '匯入中...' : '確認匯入筆記本'}
+              {submitting ? '正在轉成多頁 A4 並匯入...' : '確認匯入筆記本'}
             </button>
           </div>
         </form>
+
+        {/* 離屏白底列印專屬 A4 容器，供匯入時轉為多頁標準 PDF 底圖 */}
+        <div
+          ref={pdfContainerRef}
+          className="pdf-export-sheet"
+          style={{
+            position: 'fixed',
+            left: '-9999px',
+            top: 0,
+            width: '794px',
+            backgroundColor: '#ffffff',
+            color: '#1e293b',
+            padding: '32px 44px',
+            fontFamily: 'system-ui, -apple-system, "Noto Sans TC", sans-serif',
+            lineHeight: 1.6,
+            zIndex: -1,
+            pointerEvents: 'none',
+          }}
+        >
+          <div style={{ borderBottom: '2px solid #3730a3', paddingBottom: '10px', marginBottom: '14px' }}>
+            <div style={{ fontSize: '19px', fontWeight: 700, color: '#0f172a' }}>
+              {newTitle.trim() || 'AI 重點學習筆記'}
+            </div>
+            <div style={{ fontSize: '11.5px', color: '#64748b', marginTop: '3px' }}>
+              匯入日期：{new Date().toLocaleDateString('zh-TW')}
+            </div>
+          </div>
+          <MarkdownRenderer content={contentToImport} printMode />
+        </div>
       </div>
     </div>
   );
