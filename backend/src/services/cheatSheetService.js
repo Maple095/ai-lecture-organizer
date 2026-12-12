@@ -104,6 +104,7 @@ export function parseCheatSheetJson(rawText, fallbackChunks = [], totalExamDocs 
             concept: String(it.concept || '重點概念').trim(),
             content: String(it.content || '').trim(),
             tip: it.tip ? String(it.tip).trim() : '',
+            sourceQuote: it.sourceQuote ? String(it.sourceQuote).trim() : '',
             documentId: docId,
             documentTitle: docTitle,
             pageNumber,
@@ -345,6 +346,7 @@ export async function generateCheatSheet({
 2. 所有數學公式與變數代號（包含標題 \`heading\`、\`concept\`、\`content\` 與提示欄 \`tip\`）一律使用成對的標準 LaTeX \`$...$\` 包裹，嚴禁出現未成對的 \`$\` 符號；不等號一律用 \`\\neq\`、小於等於 \`\\leq\`、大於等於 \`\\geq\`（嚴禁寫 \`/=\`、\`!=\`、\`<=\`、\`>=\`）。
 3. **符號可讀性**：標題或公式中若出現代號（如 \`$c$\`、\`$\\alpha$\`、\`$T$\`、\`$S^2$\`），必須在標題或首句寫明其中文意義（例如寫成「臨界值 $c$（拒絕 $H_0$ 的門檻）的決定」），避免只寫單一字母代號。
 4. 每張卡片必須精確填入對應素材的 \`documentId\`、\`documentTitle\`、\`pageNumber\` 與 \`examHitCount\`。每個素材的 \`examHitCount\` 為系統實測去重後的歷屆考卷數，嚴禁自行編造、加總或放大此數字（目前範圍內共有 ${totalExamDocs !== null ? totalExamDocs : '若干'} 份歷屆考卷，任何卡片的 \`examHitCount\` 絕不可超過考卷總份數）。
+5. **原文逐字引文（\`sourceQuote\`）**：每張卡片必須包含必填欄位 \`sourceQuote\`，請從對應講義素材原文中「一字不改」直接複製 1～2 句關鍵原句（保留原本的英文／中文與數學符號，例如 \`"This is a right-tailed test since we reject H0 only when t >= E(T | H0)"\`），嚴禁自行翻譯或改寫 \`sourceQuote\`，供前端於 PDF 原頁精準高亮定位。
 JSON 格式如下：
 {
   "title": "大抄主標題",
@@ -358,6 +360,7 @@ JSON 格式如下：
           "concept": "概念或公式名稱",
           "content": "精簡重點與 $LaTeX$ 公式",
           "tip": "考前速記口訣或常見陷阱（選填）",
+          "sourceQuote": "從素材原文直接複製的 1~2 句未翻譯關鍵原句",
           "documentId": "來源 documentId",
           "documentTitle": "來源講義檔名",
           "pageNumber": 1,

@@ -300,7 +300,11 @@ export default function CheatSheetView({
           if (it.documentId === item.documentId && it.pageNumber) {
             const p = Number(it.pageNumber);
             if (!citedPagesMap.has(p)) {
-              citedPagesMap.set(p, { pageNumber: p, snippet: it.content || '' });
+              citedPagesMap.set(p, {
+                pageNumber: p,
+                snippet: it.sourceQuote || `${it.concept || ''} ${it.content || ''}`.trim(),
+                highlightQuery: it.concept || '',
+              });
             }
           }
         }
@@ -315,7 +319,9 @@ export default function CheatSheetView({
       fileExtension: matchedDoc?.file_extension || '',
       mimeType: matchedDoc?.mime_type || '',
       pageNumber: Number(item.pageNumber) || 1,
-      snippet: item.content || '',
+      snippet: item.sourceQuote || `${item.concept || ''} ${item.content || ''}`.trim(),
+      sourceQuote: item.sourceQuote || '',
+      highlightQuery: item.concept || '',
       citedPages,
     };
     if (onOpenPreview) {

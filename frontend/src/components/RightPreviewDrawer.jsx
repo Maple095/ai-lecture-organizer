@@ -46,75 +46,192 @@ export function formatSourceSnippet(rawText) {
   return result.trim();
 }
 
-function computePdfHighlightBoxes(textContent, cssViewport, rawSource) {
+function normalizeTokens(text) {
+  if (!text || typeof text !== 'string') return [];
+  const cleaned = text
+    .replace(/\[(?:第\s*\d+\s*頁|投影片\s*\d+)\]/g, ' ')
+    .replace(/\\[a-zA-Z]+/g, ' ')
+    .replace(/[$\\{}()[\],.;:!?，。；：！？、「」『』"'`~^*]/g, ' ')
+    .toLowerCase();
+  const raw = cleaned.split(/\s+/).map((t) => t.trim()).filter(Boolean);
+  const tokens = [];
+  for (const t of raw) {
+    if (/[\u4e00-\u9fa5]/.test(t) && t.length > 2) {
+      // 中文詞彙保留整詞與雙字元切分，提升比對容錯率
+      tokens.push(t);
+      for (let i = 0; i < t.length - 1; i += 1) {
+        tokens.push(t.slice(i, i + 2));
+      }
+    } else if (t.length >= 2) {
+      tokens.push(t);
+    }
+  }
+  return Array.from(new Set(tokens));
+}
+
+function computePdfHighlightBoxes(textContent, cssViewport, rawSource, fallbackQuery = '') {
   const items = Array.isArray(textContent?.items) ? textContent.items : [];
   const hasTextLayer = items.some((it) => it && typeof it.str === 'string' && it.str.trim().length > 0);
-  const matchedIndices = new Set();
+  if (!hasTextLayer) {
+    return { hasTextLayer: false, highlights: [] };
+  }
 
-  if (hasTextLayer && rawSource && rawSource.trim().length > 0) {
-    const cleanSource = rawSource
-      .replace(/\[(?:第\s*\d+\s*頁|投影片\s*\d+)\]/g, ' ')
-      .replace(/[$\\{}]/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .toLowerCase();
-
-    let normPage = '';
-    const charToItemIdx = [];
-    items.forEach((it, idx) => {
-      const s = String(it?.str || '').replace(/\s+/g, '').toLowerCase();
-      for (let k = 0; k < s.length; k += 1) {
-        normPage += s[k];
-        charToItemIdx.push(idx);
-      }
+  // 步驟 A：將碎片化的 textContent.items 轉換為畫布座標並重組為「視覺行 (Visual Lines)」
+  const positioned = [];
+  for (const item of items) {
+    const str = String(item?.str || '');
+    if (!item || !item.transform || !str.trim()) continue;
+    const tx = pdfjsLib.Util.transform(cssViewport.transform, item.transform);
+    const fontHeight = Math.max(10, Math.hypot(tx[2], tx[3]) || ((item.height || 12) * cssViewport.scale));
+    const minX = Math.max(0, tx[4]);
+    const minY = Math.max(0, tx[5] - fontHeight * 0.85);
+    const width = Math.max(4, (item.width || 0) * cssViewport.scale);
+    const height = fontHeight * 1.18;
+    positioned.push({
+      str,
+      baselineY: tx[5],
+      fontHeight,
+      minX,
+      minY,
+      maxX: minX + width,
+      maxY: minY + height,
     });
+  }
 
-    const compactSource = cleanSource.replace(/\s+/g, '');
-    const winLen = Math.min(18, Math.max(8, Math.floor(compactSource.length * 0.4)));
-    if (compactSource.length >= 6 && normPage.length >= 6) {
-      for (let pos = 0; pos <= compactSource.length - winLen; pos += 6) {
-        const probe = compactSource.slice(pos, pos + winLen);
-        const hitIdx = normPage.indexOf(probe);
-        if (hitIdx !== -1) {
-          for (let c = hitIdx; c < hitIdx + probe.length && c < charToItemIdx.length; c += 1) {
-            matchedIndices.add(charToItemIdx[c]);
+  positioned.sort((a, b) => a.baselineY - b.baselineY || a.minX - b.minX);
+
+  const lines = [];
+  for (const it of positioned) {
+    const tolerance = Math.max(6, it.fontHeight * 0.45);
+    let targetLine = null;
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+      if (Math.abs(it.baselineY - lines[i].baselineY) <= tolerance) {
+        targetLine = lines[i];
+        break;
+      }
+      if (it.baselineY - lines[i].baselineY > tolerance * 2) break;
+    }
+    if (!targetLine) {
+      lines.push({
+        baselineY: it.baselineY,
+        items: [it],
+        minX: it.minX,
+        minY: it.minY,
+        maxX: it.maxX,
+        maxY: it.maxY,
+      });
+    } else {
+      targetLine.items.push(it);
+      targetLine.minX = Math.min(targetLine.minX, it.minX);
+      targetLine.minY = Math.min(targetLine.minY, it.minY);
+      targetLine.maxX = Math.max(targetLine.maxX, it.maxX);
+      targetLine.maxY = Math.max(targetLine.maxY, it.maxY);
+    }
+  }
+
+  for (const line of lines) {
+    line.items.sort((a, b) => a.minX - b.minX);
+    let text = '';
+    for (let i = 0; i < line.items.length; i += 1) {
+      const curr = line.items[i];
+      if (i > 0) {
+        const prev = line.items[i - 1];
+        const gap = curr.minX - prev.maxX;
+        if (gap > 2 && !text.endsWith(' ') && !curr.str.startsWith(' ')) {
+          text += ' ';
+        }
+      }
+      text += curr.str;
+    }
+    line.lineText = text.trim();
+    line.tokens = normalizeTokens(line.lineText);
+    line.tokenSet = new Set(line.tokens);
+  }
+
+  // 步驟 B：正規化 Token 滑動視窗比對（單行 + 相鄰 2~3 行段落視窗）
+  const combinedSource = [rawSource, fallbackQuery].filter(Boolean).join(' ');
+  const queryTokens = normalizeTokens(combinedSource);
+  if (queryTokens.length === 0 || lines.length === 0) {
+    return { hasTextLayer: true, highlights: [] };
+  }
+
+  const matchedLineIndices = new Set();
+
+  // 先檢查單行與相鄰 2~3 行視窗的重疊率
+  for (let start = 0; start < lines.length; start += 1) {
+    for (let winSize = 1; winSize <= 3 && start + winSize <= lines.length; winSize += 1) {
+      const winSet = new Set();
+      for (let k = start; k < start + winSize; k += 1) {
+        lines[k].tokens.forEach((t) => winSet.add(t));
+      }
+      if (winSet.size === 0) continue;
+
+      let overlap = 0;
+      for (const qt of queryTokens) {
+        if (winSet.has(qt)) overlap += 1;
+      }
+
+      const denom = Math.min(queryTokens.length, winSet.size);
+      const coverage = overlap / Math.max(1, denom);
+      const minRequiredHits = queryTokens.length <= 2 ? 1 : 2;
+      if (overlap >= minRequiredHits && coverage >= 0.35) {
+        for (let k = start; k < start + winSize; k += 1) {
+          // 僅標記實際有貢獻匹配 token 的行，避免無關空行或標題被誤框
+          const lineHits = lines[k].tokens.filter((t) => queryTokens.includes(t)).length;
+          if (lineHits > 0) matchedLineIndices.add(k);
+        }
+      }
+    }
+  }
+
+  // 保底機制：若無任何視窗達 0.35（例如純中文筆記對照英文講義），提取英文專有名詞與關鍵詞取最高分 1~2 連續行
+  if (matchedLineIndices.size === 0) {
+    const englishTerms = (combinedSource.match(/[A-Za-z][A-Za-z0-9_-]{1,}/g) || [])
+      .map((t) => t.toLowerCase());
+    const fallbackTokens = Array.from(new Set([...englishTerms, ...queryTokens]));
+
+    let bestScore = 0;
+    let bestRange = [];
+    for (let start = 0; start < lines.length; start += 1) {
+      for (let winSize = 1; winSize <= 2 && start + winSize <= lines.length; winSize += 1) {
+        const winTextLow = lines
+          .slice(start, start + winSize)
+          .map((l) => l.lineText.toLowerCase())
+          .join(' ');
+        let score = 0;
+        for (const tok of fallbackTokens) {
+          if (winTextLow.includes(tok)) {
+            score += /^[a-z]/.test(tok) ? 2 : 1;
+          }
+        }
+        if (score > bestScore) {
+          bestScore = score;
+          bestRange = [];
+          for (let k = start; k < start + winSize; k += 1) {
+            bestRange.push(k);
           }
         }
       }
     }
-
-    if (matchedIndices.size < 2) {
-      const tokens = cleanSource
-        .split(/[\s,.;:!?，。；：！？、()[\]]+/)
-        .map((t) => t.trim())
-        .filter((t) => t.length >= 2)
-        .slice(0, 14);
-      items.forEach((it, idx) => {
-        const itemLow = String(it?.str || '').toLowerCase();
-        if (!itemLow.trim()) return;
-        if (tokens.some((tok) => itemLow.includes(tok))) {
-          matchedIndices.add(idx);
-        }
-      });
+    if (bestScore > 0) {
+      bestRange.forEach((idx) => matchedLineIndices.add(idx));
     }
   }
 
-  const highlights = [];
-  Array.from(matchedIndices)
+  // 步驟 C：繪製完整連續的整行螢光高亮框（上下左右 +3px 圓角內距）
+  const highlights = Array.from(matchedLineIndices)
     .sort((a, b) => a - b)
-    .forEach((idx) => {
-      const item = items[idx];
-      if (!item || !item.transform || !String(item.str || '').trim()) return;
-      const tx = pdfjsLib.Util.transform(cssViewport.transform, item.transform);
-      const fontHeight = Math.max(10, Math.hypot(tx[2], tx[3]) || ((item.height || 12) * cssViewport.scale));
-      const left = Math.max(0, tx[4]);
-      const top = Math.max(0, tx[5] - fontHeight * 0.85);
-      const width = Math.max(8, (item.width || 0) * cssViewport.scale);
-      const height = fontHeight * 1.18;
-      highlights.push({ left, top, width, height });
+    .map((idx) => {
+      const line = lines[idx];
+      return {
+        left: Math.max(0, line.minX - 3),
+        top: Math.max(0, line.minY - 3),
+        width: Math.max(10, line.maxX - line.minX + 6),
+        height: Math.max(12, line.maxY - line.minY + 6),
+      };
     });
 
-  return { hasTextLayer, highlights };
+  return { hasTextLayer: true, highlights };
 }
 
 function extractHighlightTerms(queryText) {
@@ -447,8 +564,13 @@ export default function RightPreviewDrawer({ previewState, onClose }) {
         const textContent = await page.getTextContent();
         if (cancelled) return;
 
-        const rawSource = [snippet, previewState?.highlightQuery].filter(Boolean).join(' ');
-        const { hasTextLayer, highlights } = computePdfHighlightBoxes(textContent, cssViewport, rawSource);
+        const rawSource = previewState?.sourceQuote || snippet || '';
+        const { hasTextLayer, highlights } = computePdfHighlightBoxes(
+          textContent,
+          cssViewport,
+          rawSource,
+          previewState?.highlightQuery || ''
+        );
 
         setPdfPageState({
           status: 'ready',
@@ -528,8 +650,13 @@ export default function RightPreviewDrawer({ previewState, onClose }) {
         const textContent = await page.getTextContent();
         if (cancelled) return;
 
-        const rawSource = [snippet, previewState?.highlightQuery].filter(Boolean).join(' ');
-        const { hasTextLayer, highlights } = computePdfHighlightBoxes(textContent, cssViewport, rawSource);
+        const rawSource = previewState?.sourceQuote || snippet || '';
+        const { hasTextLayer, highlights } = computePdfHighlightBoxes(
+          textContent,
+          cssViewport,
+          rawSource,
+          previewState?.highlightQuery || ''
+        );
 
         setLightboxPdfState({
           status: 'ready',
