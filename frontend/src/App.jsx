@@ -164,6 +164,7 @@ function MainDashboard() {
       {activeView === 'study' && (
         <StudyToolsPanel
           courses={courses}
+          onDocumentsChanged={loadCourses}
           onOpenNotebook={(nbId) => {
             setTargetNotebookId(nbId);
             setActiveView('notebooks');

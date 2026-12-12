@@ -307,6 +307,19 @@ export default function DocumentList({
                             📝 歷屆考古題
                           </span>
                         )}
+                        {(doc.doc_category === 'note' || (Array.isArray(doc.tags) && doc.tags.includes('AI學習筆記'))) && (
+                          <span style={{
+                            fontSize: '0.7rem',
+                            fontWeight: 700,
+                            padding: '0.1rem 0.45rem',
+                            borderRadius: '9999px',
+                            backgroundColor: 'var(--success-bg)',
+                            color: 'var(--success)',
+                            border: '1px solid var(--success)',
+                          }}>
+                            📝 AI 學習筆記
+                          </span>
+                        )}
                         {isVideoDocument(doc) && (
                           <span style={{
                             fontSize: '0.7rem',
@@ -515,6 +528,7 @@ export default function DocumentList({
                           >
                             <option value="lecture">📖 一般講義</option>
                             <option value="exam">📝 歷屆考古題</option>
+                            <option value="note">📝 AI 學習筆記</option>
                           </select>
                           <input
                             type="text"

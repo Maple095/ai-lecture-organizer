@@ -116,10 +116,10 @@ export function sanitizeFilename(filename) {
 export function normalizeDocCategory(docCategory, filename = '', tags = []) {
   if (docCategory !== undefined && docCategory !== null && String(docCategory).trim() !== '') {
     const clean = String(docCategory).trim().toLowerCase();
-    if (clean === 'exam' || clean === 'lecture') {
+    if (clean === 'exam' || clean === 'lecture' || clean === 'note') {
       return clean;
     }
-    const err = new Error('無效的文件類型（僅支援 lecture 或 exam）');
+    const err = new Error('無效的文件類型（僅支援 lecture、exam 或 note）');
     err.code = 'INVALID_DOC_CATEGORY';
     err.status = 400;
     throw err;
