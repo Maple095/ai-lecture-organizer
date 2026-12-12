@@ -680,7 +680,9 @@ export default function CheatSheetView({
                     <div className="a4-sections">
                       {(cheatSheet.sections || []).map((section, secIdx) => (
                         <section key={`${section.heading}-${secIdx}`}>
-                          <h2 className="a4-section-heading">{section.heading}</h2>
+                          <h2 className="a4-section-heading">
+                            <MarkdownRenderer content={section.heading || ''} inline />
+                          </h2>
                           <div className={columns === 3 ? 'a4-grid-3' : 'a4-grid-2'}>
                             {(section.items || []).map((item, itemIdx) => (
                               <div
@@ -704,7 +706,7 @@ export default function CheatSheetView({
                                         className="a4-edit-input"
                                       />
                                     ) : (
-                                      item.concept
+                                      <MarkdownRenderer content={item.concept || ''} inline />
                                     )}
                                   </div>
                                   <div className="a4-card-badges">
@@ -764,7 +766,9 @@ export default function CheatSheetView({
                                         className="a4-edit-input"
                                       />
                                     ) : (
-                                      <>💡 {item.tip}</>
+                                      <>
+                                        💡 <MarkdownRenderer content={item.tip || ''} inline />
+                                      </>
                                     )}
                                   </div>
                                 )}

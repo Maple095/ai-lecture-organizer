@@ -649,6 +649,12 @@
   font-weight: 500;
 }
 
+.markdown-inline,
+.markdown-inline > * {
+  display: inline;
+  margin: 0 !important;
+}
+
 .a4-edit-input {
   width: 100%;
   border: 1px solid #818cf8;

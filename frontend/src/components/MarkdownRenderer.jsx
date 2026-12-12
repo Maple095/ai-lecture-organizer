@@ -184,7 +184,13 @@ function transformChildrenWithCitations(children, handleCitationPress, sources) 
   return children;
 }
 
-export default function MarkdownRenderer({ content, sources = [], onCitationClick, onTimestampClick }) {
+export default function MarkdownRenderer({
+  content,
+  sources = [],
+  onCitationClick,
+  onTimestampClick,
+  inline = false,
+}) {
   if (!content) return null;
 
   const processed = preprocessMarkdownMath(content);
@@ -202,13 +208,16 @@ export default function MarkdownRenderer({ content, sources = [], onCitationClic
     <Tag {...props}>{transformChildrenWithCitations(children, handleCitationPress, sources)}</Tag>
   );
 
+  const Wrapper = inline ? 'span' : 'div';
+  const ParagraphTag = inline ? 'span' : 'p';
+
   return (
-    <div className="markdown-body">
+    <Wrapper className={inline ? 'markdown-body markdown-inline' : 'markdown-body'}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm, remarkMath]}
         rehypePlugins={[rehypeRaw, [rehypeKatex, { strict: false, throwOnError: false }]]}
         components={{
-          p: wrapWithCitations('p'),
+          p: wrapWithCitations(ParagraphTag),
           li: wrapWithCitations('li'),
           td: wrapWithCitations('td'),
           th: wrapWithCitations('th'),
@@ -266,6 +275,6 @@ export default function MarkdownRenderer({ content, sources = [], onCitationClic
       >
         {processed}
       </ReactMarkdown>
-    </div>
+    </Wrapper>
   );
 }

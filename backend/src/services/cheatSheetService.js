@@ -272,8 +272,9 @@ export async function generateCheatSheet({
 篇幅規範：${densityRule}
 排版與格式規定：
 1. 只回傳純 JSON 物件，禁止任何 Markdown 圍欄以外的多餘文字。
-2. 所有數學公式一律使用標準 LaTeX（\`$...$\`），不等號一律用 \`\\neq\`、小於等於 \`\\leq\`、大於等於 \`\\geq\`（嚴禁寫 \`/=\`、\`!=\`、\`<=\`、\`>=\`）。
-3. 每張卡片必須精確填入對應素材的 \`documentId\`、\`documentTitle\`、\`pageNumber\` 與 \`examHitCount\`。
+2. 所有數學公式與變數代號（包含標題 \`heading\`、\`concept\`、\`content\` 與提示欄 \`tip\`）一律使用成對的標準 LaTeX \`$...$\` 包裹，嚴禁出現未成對的 \`$\` 符號；不等號一律用 \`\\neq\`、小於等於 \`\\leq\`、大於等於 \`\\geq\`（嚴禁寫 \`/=\`、\`!=\`、\`<=\`、\`>=\`）。
+3. **符號可讀性**：標題或公式中若出現代號（如 \`$c$\`、\`$\\alpha$\`、\`$T$\`、\`$S^2$\`），必須在標題或首句寫明其中文意義（例如寫成「臨界值 $c$（拒絕 $H_0$ 的門檻）的決定」），避免只寫單一字母代號。
+4. 每張卡片必須精確填入對應素材的 \`documentId\`、\`documentTitle\`、\`pageNumber\` 與 \`examHitCount\`。
 JSON 格式如下：
 {
   "title": "大抄主標題",
