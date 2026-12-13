@@ -20,9 +20,6 @@ import {
   MAX_MEDIA_FILE_SIZE_BYTES
 } from '../services/documentService.js';
 import { processDocument } from '../services/pipelineService.js';
-import { enqueueDocumentProcessing, getLatestJobForDocument } from '../jobs/jobQueue.js';
-import { assertStorageQuota } from '../services/usageService.js';
-import { resolveFileForResponse, loadFileBuffer, redirectToSignedUrl, isMediaDoc } from '../services/fileDelivery.js';
 import { query } from '../db/index.js';
 import { storageAdapter } from '../storage/index.js';
 import { successResponse, errorResponse } from '../utils/response.js';
@@ -58,6 +55,30 @@ function handleSingleUpload(req, res, next) {
   });
 }
 
+/**
+ * 雙層檔案讀取：優先讀取本機磁碟串流，若不存在則回退查詢 PostgreSQL BYTEA
+ */
+async function resolveFileForResponse(doc, userId) {
+  try {
+    const stream = storageAdapter.getFileStream(doc.storage_path);
+    return { stream, buffer: null };
+  } catch {
+    const bin = await getDocumentBinary({ id: doc.id, userId });
+    if (bin.fileData) {
+      return {
+        stream: null,
+        buffer: bin.fileData,
+        mimeType: bin.mimeType || doc.mime_type,
+        fileSize: bin.fileSize ?? bin.fileData.length,
+      };
+    }
+    const err = new Error('此舊檔案已失效，請重新上傳');
+    err.code = 'FILE_EXPIRED';
+    err.status = 404;
+    throw err;
+  }
+}
+
 // 所有文件操作強制通過身分驗證
 router.use(requireAuth);
 
@@ -70,10 +91,6 @@ router.post('/upload', handleSingleUpload, async (req, res, next) => {
     if (req.file && req.file.originalname) {
       req.file.originalname = sanitizeFilename(req.file.originalname);
     }
-    // 使用量配額：超過每位使用者的儲存上限就拒絕上傳
-    if (req.file) {
-      await assertStorageQuota(req.user.id, req.file.size);
-    }
     const courseId = req.body.courseId || null;
     const tags = req.body.tags || [];
     const docCategory = req.body.docCategory;
@@ -85,10 +102,12 @@ router.post('/upload', handleSingleUpload, async (req, res, next) => {
       docCategory,
     });
 
-    // 排入背景工作佇列解析（不阻塞 HTTP 回應；伺服器重啟後佇列仍在，可自動接續）
-    if (!document.is_notebook_asset) {
+    // 非同步自動觸發背景解析 (不阻塞 HTTP 回應；測試環境下避免懸掛未等待之非同步連線)
+    if (config.env !== 'test') {
       const groqApiKey = req.headers['x-groq-api-key'] || req.body?.groqApiKey || req.body?.apiKey || null;
-      await enqueueDocumentProcessing({ documentId: document.id, userId: req.user.id, apiKey: groqApiKey });
+      processDocument(document.id, { apiKey: groqApiKey }).catch(err => {
+        console.warn(`[Background Parse Notice] Doc ${document.id}: ${err.message}`);
+      });
     }
 
     return successResponse(res, document, 201, '檔案上傳成功，已持久化保存');
@@ -142,7 +161,8 @@ router.post('/:id/reparse', async (req, res, next) => {
 
     let hasDiskFile = false;
     try {
-      hasDiskFile = Boolean(doc.storage_path) && (await storageAdapter.exists(doc.storage_path));
+      const fullPath = storageAdapter.resolveSafePath(doc.storage_path);
+      hasDiskFile = Boolean(doc.storage_path && fs.existsSync(fullPath));
     } catch {
       hasDiskFile = false;
     }
@@ -174,7 +194,11 @@ router.post('/:id/reparse', async (req, res, next) => {
     );
 
     const groqApiKey = req.headers['x-groq-api-key'] || req.body?.groqApiKey || req.body?.apiKey || null;
-    await enqueueDocumentProcessing({ documentId: doc.id, userId: req.user.id, apiKey: groqApiKey });
+    if (config.env !== 'test') {
+      processDocument(doc.id, { apiKey: groqApiKey }).catch(err => {
+        console.warn(`[Background Reparse Notice] Doc ${doc.id}: ${err.message}`);
+      });
+    }
 
     return successResponse(res, { id: doc.id, status: 'processing' }, 200, '已啟動重新解析');
   } catch (err) {
@@ -355,51 +379,6 @@ router.get('/:id/chunks', async (req, res, next) => {
 });
 
 /**
- * @route GET /api/documents/:id/job
- * @desc 查詢文件最新一筆背景解析工作（排隊中／執行中／重試次數）
- */
-router.get('/:id/job', async (req, res, next) => {
-  try {
-    await getDocumentById({ id: req.params.id, userId: req.user.id });
-    const job = await getLatestJobForDocument(req.params.id, req.user.id);
-    return successResponse(res, job, 200);
-  } catch (err) {
-    if (err.status) {
-      return errorResponse(res, err.code, err.message, err.status);
-    }
-    next(err);
-  }
-});
-
-/**
- * @route GET /api/documents/:id/signed-url
- * @desc 取得短效（預設 5 分鐘）簽章下載網址；僅物件儲存模式（STORAGE_DRIVER=s3）提供
- */
-router.get('/:id/signed-url', async (req, res, next) => {
-  try {
-    const doc = await getDocumentById({ id: req.params.id, userId: req.user.id });
-    if (storageAdapter.kind !== 's3') {
-      return errorResponse(res, 'NOT_SUPPORTED', '目前的儲存模式不支援簽章網址', 400);
-    }
-    if (!(await storageAdapter.exists(doc.storage_path))) {
-      return errorResponse(res, 'FILE_EXPIRED', '此舊檔案已失效，請重新上傳', 404);
-    }
-    const disposition = req.query.disposition === 'inline' ? 'inline' : 'attachment';
-    const url = await storageAdapter.getSignedUrl(doc.storage_path, {
-      filename: doc.original_filename,
-      disposition,
-      mimeType: doc.mime_type,
-    });
-    return successResponse(res, { url, expiresIn: storageAdapter.signedUrlTtlSeconds }, 200);
-  } catch (err) {
-    if (err.status) {
-      return errorResponse(res, err.code, err.message, err.status);
-    }
-    next(err);
-  }
-});
-
-/**
  * @route GET /api/documents/:id/download
  * @desc 原始檔案安全串流下載 (優先磁碟，無則讀取 PostgreSQL BYTEA)
  */
@@ -410,8 +389,6 @@ router.get('/:id/download', async (req, res, next) => {
       userId: req.user.id,
     });
 
-    if (await redirectToSignedUrl(res, doc, 'attachment')) return;
-
     const resolved = await resolveFileForResponse(doc, req.user.id);
     const encodedFilename = encodeURIComponent(doc.original_filename);
     res.setHeader('Content-Type', resolved.mimeType || doc.mime_type || 'application/octet-stream');
@@ -420,8 +397,7 @@ router.get('/:id/download', async (req, res, next) => {
       `attachment; filename="${encodedFilename}"; filename*=UTF-8''${encodedFilename}`
     );
     res.setHeader('ETag', `"${doc.checksum_sha256}"`);
-    const contentLength = resolved.fileSize ?? doc.file_size;
-    if (contentLength) res.setHeader('Content-Length', contentLength);
+    res.setHeader('Content-Length', resolved.fileSize ?? doc.file_size);
 
     if (resolved.stream) {
       return resolved.stream.pipe(res);
@@ -499,7 +475,17 @@ router.get('/:id/preview', async (req, res, next) => {
 
     // Office 格式 (PPTX/DOCX) 瀏覽器無法原生預覽：轉為 HTML 閱覽頁
     if (HTML_PREVIEW_EXTENSIONS.includes((doc.file_extension || '').toLowerCase())) {
-      const buffer = await loadFileBuffer(doc, req.user.id);
+      const safePath = storageAdapter.resolveSafePath(doc.storage_path);
+      let buffer;
+      if (fs.existsSync(safePath)) {
+        buffer = await fs.promises.readFile(safePath);
+      } else {
+        const bin = await getDocumentBinary({ id: doc.id, userId: req.user.id });
+        if (!bin.fileData) {
+          return errorResponse(res, 'FILE_EXPIRED', '此舊檔案已失效，請重新上傳', 404);
+        }
+        buffer = bin.fileData;
+      }
       const html = await renderHtmlPreview(doc.file_extension.toLowerCase(), buffer, doc.original_filename);
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       res.setHeader('Content-Disposition', 'inline');
@@ -507,9 +493,6 @@ router.get('/:id/preview', async (req, res, next) => {
       res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox");
       return res.send(html);
     }
-
-    // 影音檔走簽章網址（支援 Range 快轉）；PDF/圖片仍由後端代理，避免前端 pdf.js 遇到跨網域 CORS
-    if (isMediaDoc(doc) && (await redirectToSignedUrl(res, doc, 'inline'))) return;
 
     const resolved = await resolveFileForResponse(doc, req.user.id);
     const encodedFilename = encodeURIComponent(doc.original_filename);
@@ -520,8 +503,7 @@ router.get('/:id/preview', async (req, res, next) => {
     );
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('ETag', `"${doc.checksum_sha256}"`);
-    const contentLength = resolved.fileSize ?? doc.file_size;
-    if (contentLength) res.setHeader('Content-Length', contentLength);
+    res.setHeader('Content-Length', resolved.fileSize ?? doc.file_size);
 
     if (resolved.stream) {
       return resolved.stream.pipe(res);

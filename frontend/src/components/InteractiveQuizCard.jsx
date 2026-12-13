@@ -1,5 +1,4 @@
 import React, { useState, useEffect } from 'react';
-import { addReviewCards, quizMistakeToCard } from '../utils/reviews';
 
 export const MISTAKE_STORAGE_KEY = 'ai_lecture_mistake_notebook';
 
@@ -88,9 +87,7 @@ export default function InteractiveQuizCard({ questions = [], scopeLabel = '一�
     } else if (!practicingMistakes && wrongOnes.length > 0) {
       const updated = saveMistakesToNotebook(wrongOnes);
       setMistakes(updated);
-      setMistakeNotice(`已自動將答錯的 ${wrongOnes.length} 題收錄至「📕 錯題複習本」，並排入間隔複習。`);
-      // 同步排入 SM-2 間隔複習（失敗不影響本機錯題本）
-      addReviewCards(wrongOnes.map(quizMistakeToCard)).catch(() => {});
+      setMistakeNotice(`已自動將答錯的 ${wrongOnes.length} 題收錄至「📕 錯題複習本」。`);
     } else {
       setMistakeNotice('');
     }

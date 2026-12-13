@@ -17,12 +17,6 @@ import searchRouter from './routes/search.js';
 import chatRouter from './routes/chat.js';
 import analyticsRouter from './routes/analytics.js';
 import notebooksRouter from './routes/notebooks.js';
-import reviewsRouter from './routes/reviews.js';
-import usageRouter from './routes/usage.js';
-import { courseSharesRouter, publicSharesRouter } from './routes/shares.js';
-import { AI_FEATURES, aiUsageMiddleware } from './middlewares/aiQuota.js';
-import { requireAuth } from './middlewares/auth.js';
-import { authLimiter, passwordResetLimiter, aiLimiter, publicShareLimiter } from './middlewares/rateLimit.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -42,29 +36,14 @@ export function createApp(options = {}) {
   }));
 
   // 2. CORS 跨域設定
-  // ★ 安全修正：只允許自己的網域帶憑證呼叫 API（原本 origin: true 會信任所有網站）
-  //   CORS_ORIGINS 以逗號分隔，例如 https://ai-lecture-organizer.onrender.com
-  //   前端與後端同網域部署時，瀏覽器的同源請求不受 CORS 限制，不需另外設定。
-  const allowedOrigins = (process.env.CORS_ORIGINS || '')
-    .split(',')
-    .map((o) => o.trim())
-    .filter(Boolean);
-  if (!config.isProduction) {
-    allowedOrigins.push('http://localhost:5173', 'http://127.0.0.1:5173');
-  }
   app.use(cors({
-    origin(origin, callback) {
-      // 沒有 Origin 標頭（同源請求、curl、健康檢查）直接放行
-      if (!origin || allowedOrigins.includes(origin)) return callback(null, true);
-      return callback(null, false);
-    },
+    origin: true,
     credentials: true,
   }));
 
   // 3. 請求解析
-  // 一般 JSON 請求上限 2MB（原本 20MB 容易被用來耗盡記憶體；檔案上傳走 multer，不受此限制）
-  app.use(express.json({ limit: '2mb' }));
-  app.use(express.urlencoded({ extended: true, limit: '2mb' }));
+  app.use(express.json({ limit: '20mb' }));
+  app.use(express.urlencoded({ extended: true, limit: '20mb' }));
 
   // 4. Session 狀態管理 (express-session + connect-pg-simple)
   if (options.testUser) {
@@ -113,27 +92,13 @@ export function createApp(options = {}) {
 
   // 6. 核心業務路由
   app.use('/api/health', healthRouter);
-  // ★ 安全修正：速率限制（防止暴力破解、濫發信件與灌爆 AI 額度）
-  app.use(['/api/auth/login', '/api/auth/register'], authLimiter);
-  app.use(['/api/auth/forgot-password', '/api/auth/reset-password'], passwordResetLimiter);
-  app.use(['/api/chat', '/api/analytics'], (req, res, next) => (req.method === 'GET' ? next() : aiLimiter(req, res, next)));
-
-  // AI 使用量紀錄與伺服器金鑰每日配額（只比對完整路徑，不影響其他端點）
-  for (const [routePath, feature] of Object.entries(AI_FEATURES)) {
-    app.post(routePath, requireAuth, aiUsageMiddleware(feature));
-  }
-
   app.use('/api/auth', authRouter);
-  app.use('/api/courses/:courseId/shares', courseSharesRouter);
   app.use('/api/courses', coursesRouter);
   app.use('/api/documents', documentsRouter);
   app.use('/api/search', searchRouter);
   app.use('/api/chat', chatRouter);
   app.use('/api/analytics', analyticsRouter);
   app.use('/api/notebooks', notebooksRouter);
-  app.use('/api/reviews', reviewsRouter);
-  app.use('/api/usage', usageRouter);
-  app.use('/api/public/shares', publicShareLimiter, publicSharesRouter);
 
   // ★ 關鍵修正 2：API 路由未匹配攔截（確保 /api/* 的 404 不會誤導向前端 HTML）
   app.all('/api/*', notFoundHandler);

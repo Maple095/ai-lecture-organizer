@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
 import { apiFetch, getDocumentActionUrl, isVideoDocument } from '../utils/api';
-import { findEvidence } from '../utils/citationEvidence';
 import { readStoredAiSettings } from './AiSettingsModal';
 import PageThumbnailPreview, { getCachedPdfDocument } from './PageThumbnailPreview';
 
@@ -70,7 +69,7 @@ function normalizeTokens(text) {
   return Array.from(new Set(tokens));
 }
 
-function computePdfHighlightBoxes(textContent, cssViewport, rawSource, fallbackQuery = '', options = {}) {
+function computePdfHighlightBoxes(textContent, cssViewport, rawSource, fallbackQuery = '') {
   const items = Array.isArray(textContent?.items) ? textContent.items : [];
   const hasTextLayer = items.some((it) => it && typeof it.str === 'string' && it.str.trim().length > 0);
   if (!hasTextLayer) {
@@ -147,25 +146,6 @@ function computePdfHighlightBoxes(textContent, cssViewport, rawSource, fallbackQ
     line.lineText = text.trim();
     line.tokens = normalizeTokens(line.lineText);
     line.tokenSet = new Set(line.tokens);
-  }
-
-  // 嚴格模式（精確證據句）：一行文字的詞彙有 6 成以上出現在證據句裡才框起來
-  if (options.strict) {
-    const evidenceTokens = new Set(normalizeTokens(rawSource));
-    const strictBoxes = [];
-    lines.forEach((line) => {
-      if (line.tokens.length === 0) return;
-      const hits = line.tokens.filter((t) => evidenceTokens.has(t)).length;
-      if (hits >= Math.min(2, line.tokens.length) && hits / line.tokens.length >= 0.6) {
-        strictBoxes.push({
-          left: line.minX,
-          top: line.minY,
-          width: Math.max(8, line.maxX - line.minX),
-          height: Math.max(10, line.maxY - line.minY),
-        });
-      }
-    });
-    return { hasTextLayer: true, highlights: strictBoxes };
   }
 
   // 步驟 B：正規化 Token 滑動視窗比對（單行 + 相鄰 2~3 行段落視窗）
@@ -294,33 +274,6 @@ function renderHighlightedSnippet(text, queryText) {
   });
 }
 
-const STRONG_MARK_STYLE = {
-  backgroundColor: 'rgba(249, 115, 22, 0.28)',
-  color: 'inherit',
-  borderBottom: '2px solid #ea580c',
-  padding: '0 2px',
-  borderRadius: '3px',
-  fontWeight: 600,
-};
-
-/** 依證據句位置標亮：AI 實際引用的句子用橘色粗標，其餘文字保留原本的關鍵字淡標 */
-function renderEvidenceText(text, quotes, queryText, firstRef) {
-  if (!quotes || quotes.length === 0) return renderHighlightedSnippet(text, queryText);
-  const parts = [];
-  let cursor = 0;
-  quotes.forEach((q, i) => {
-    if (q.start > cursor) parts.push(<span key={`t${i}`}>{renderHighlightedSnippet(text.slice(cursor, q.start), queryText)}</span>);
-    parts.push(
-      <mark key={`q${i}`} ref={i === 0 ? firstRef : null} data-evidence="true" style={STRONG_MARK_STYLE}>
-        {text.slice(q.start, q.end)}
-      </mark>
-    );
-    cursor = q.end;
-  });
-  if (cursor < text.length) parts.push(<span key="tail">{renderHighlightedSnippet(text.slice(cursor), queryText)}</span>);
-  return parts;
-}
-
 export default function RightPreviewDrawer({ previewState, onClose }) {
   const [startSeconds, setStartSeconds] = useState(0);
   const [transcriptSegments, setTranscriptSegments] = useState([]);
@@ -358,14 +311,6 @@ export default function RightPreviewDrawer({ previewState, onClose }) {
   const pageNumber = previewState?.pageNumber ?? previewState?.page_number ?? null;
   const snippet = overrideSnippet ?? previewState?.sourceQuote ?? previewState?.snippet ?? previewState?.content ?? '';
   const sourceLocation = previewState?.sourceLocation;
-  // AI 回答中引用這個來源的那句話（或心智圖節點），用來找出原文裡真正被引用的句子
-  const claim = previewState?.answerSentence || '';
-  const evidence = useMemo(
-    () => (claim ? findEvidence(claim, previewState?.sourceQuote || snippet || '') : { quotes: [], score: 0 }),
-    [claim, previewState?.sourceQuote, snippet]
-  );
-  const evidenceText = evidence.quotes.map((q) => q.text).join(' ');
-  const evidenceMarkRef = useRef(null);
   const requestedStart = previewState?.startSeconds ?? sourceLocation?.startSeconds ?? 0;
   const seekToken = previewState?.seekToken ?? 0;
   const citedPages = useMemo(() => {
@@ -629,10 +574,6 @@ export default function RightPreviewDrawer({ previewState, onClose }) {
           rawSource,
           previewState?.highlightQuery || ''
         );
-        // 精確證據句：只框 AI 實際引用的那幾句（橘色），整段來源維持淡黃色
-        const strongHighlights = evidenceText
-          ? computePdfHighlightBoxes(textContent, cssViewport, evidenceText, '', { strict: true }).highlights
-          : [];
 
         setPdfPageState({
           status: 'ready',
@@ -641,7 +582,6 @@ export default function RightPreviewDrawer({ previewState, onClose }) {
           width: Math.floor(cssViewport.width),
           height: Math.floor(cssViewport.height),
           highlights,
-          strongHighlights,
         });
       } catch (err) {
         if (err?.name === 'RenderingCancelledException' || cancelled) return;
@@ -667,21 +607,14 @@ export default function RightPreviewDrawer({ previewState, onClose }) {
         }
       }
     };
-  }, [previewState, drawerTab, isPdf, documentId, basePreviewUrl, targetSinglePage, pdfZoom, snippet, evidenceText]);
+  }, [previewState, drawerTab, isPdf, documentId, basePreviewUrl, targetSinglePage, pdfZoom, snippet]);
 
   // 自動捲動對焦至第一個高亮框
   useEffect(() => {
-    if (pdfPageState.status !== 'ready') return;
-    const target = evidenceMarkRef.current || (pdfPageState.highlights.length > 0 ? firstHighlightRef.current : null);
-    if (target) target.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  }, [pdfPageState.status, pdfPageState.highlights, pdfPageState.strongHighlights]);
-
-  // 非 PDF 文字：捲動到橘色證據句
-  useEffect(() => {
-    if (!isPdf && evidenceMarkRef.current) {
-      evidenceMarkRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    if (pdfPageState.status === 'ready' && pdfPageState.highlights.length > 0 && firstHighlightRef.current) {
+      firstHighlightRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
-  }, [isPdf, evidence, nonPdfText.text]);
+  }, [pdfPageState.status, pdfPageState.highlights]);
 
   // 燈箱全螢幕高 DPI PDF 渲染 ＋ 原位螢光高亮
   useEffect(() => {
@@ -735,7 +668,6 @@ export default function RightPreviewDrawer({ previewState, onClose }) {
           width: Math.floor(cssViewport.width),
           height: Math.floor(cssViewport.height),
           highlights,
-          strongHighlights: evidenceText ? computePdfHighlightBoxes(textContent, cssViewport, evidenceText, '', { strict: true }).highlights : [],
         });
       } catch (err) {
         if (err?.name === 'RenderingCancelledException' || cancelled) return;
@@ -761,7 +693,7 @@ export default function RightPreviewDrawer({ previewState, onClose }) {
         }
       }
     };
-  }, [lightboxOpen, isPdf, documentId, basePreviewUrl, targetSinglePage, lightboxZoom, snippet, previewState?.highlightQuery, evidenceText]);
+  }, [lightboxOpen, isPdf, documentId, basePreviewUrl, targetSinglePage, lightboxZoom, snippet, previewState?.highlightQuery]);
 
   // 燈箱自動對焦第一個高亮框
   useEffect(() => {
@@ -1052,45 +984,6 @@ export default function RightPreviewDrawer({ previewState, onClose }) {
           </button>
         )}
       </div>
-
-      {/* 引用資訊卡：AI 的說法 ↔ 原文依據（橘色標亮處） */}
-      {drawerTab === 'preview' && !isVideo && claim && (
-        <div
-          data-testid="citation-info-card"
-          style={{
-            margin: '0.6rem 1rem 0',
-            padding: '0.6rem 0.75rem',
-            borderRadius: '10px',
-            border: '1px solid rgba(234, 88, 12, 0.35)',
-            backgroundColor: 'rgba(255, 237, 213, 0.55)',
-            fontSize: '0.78rem',
-            lineHeight: 1.6,
-            color: 'var(--text-main)',
-          }}
-        >
-          <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.5rem', fontWeight: 700, color: '#c2410c' }}>
-            <span>
-              📌 引用資訊{previewState?.citationIndex ? ` · 來源 ${previewState.citationIndex}` : ''}
-              {pageNumber ? ` · ${fileExtension === '.pptx' || sourceLocation?.type === 'pptx' ? '投影片' : '第'} ${pageNumber}${fileExtension === '.pptx' || sourceLocation?.type === 'pptx' ? '' : ' 頁'}` : ''}
-            </span>
-            {evidence.quotes.length > 0 && <span title="AI 句子與原文句子的用詞重疊程度">吻合度 {Math.round(evidence.score * 100)}%</span>}
-          </div>
-          <div style={{ marginTop: '0.25rem' }}>
-            <span style={{ color: 'var(--text-muted)' }}>AI 的說法：</span>「{claim}」
-          </div>
-          {evidence.quotes.length > 0 ? (
-            <div style={{ marginTop: '0.15rem' }}>
-              <span style={{ color: 'var(--text-muted)' }}>原文依據：</span>
-              <mark style={STRONG_MARK_STYLE}>{evidence.quotes.map((q) => q.text).join(' ')}</mark>
-            </div>
-          ) : (
-            <div style={{ marginTop: '0.15rem', color: 'var(--text-muted)' }}>找不到逐字對應的句子，下方以淡黃色標示整段來源。</div>
-          )}
-          {isPdf && pdfPageState.status === 'ready' && pdfPageState.isScanned && (
-            <div style={{ marginTop: '0.15rem', color: 'var(--text-muted)' }}>這是掃描版 PDF（沒有文字層），只能跳到所在頁面，無法在圖上框出句子。</div>
-          )}
-        </div>
-      )}
 
       {drawerTab === 'heatmap' ? (
         <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0, overflowY: 'auto', padding: '0.75rem 1rem', gap: '0.75rem' }}>
@@ -1584,26 +1477,9 @@ export default function RightPreviewDrawer({ previewState, onClose }) {
                     top: `${box.top}px`,
                     width: `${box.width}px`,
                     height: `${box.height}px`,
-                    background: pdfPageState.strongHighlights?.length ? 'rgba(250, 204, 21, 0.18)' : 'rgba(250, 204, 21, 0.38)',
-                    borderBottom: pdfPageState.strongHighlights?.length ? 'none' : '2px solid rgba(234, 179, 8, 0.8)',
+                    background: 'rgba(250, 204, 21, 0.38)',
+                    borderBottom: '2px solid rgba(234, 179, 8, 0.8)',
                     borderRadius: '2px',
-                  }}
-                />
-              ))}
-              {(pdfPageState.strongHighlights || []).map((box, idx) => (
-                <div
-                  key={`s${idx}`}
-                  ref={idx === 0 ? evidenceMarkRef : null}
-                  data-evidence="true"
-                  style={{
-                    position: 'absolute',
-                    left: `${box.left - 2}px`,
-                    top: `${box.top - 1}px`,
-                    width: `${box.width + 4}px`,
-                    height: `${box.height + 2}px`,
-                    background: 'rgba(249, 115, 22, 0.30)',
-                    outline: '2px solid #ea580c',
-                    borderRadius: '3px',
                   }}
                 />
               ))}
@@ -1701,11 +1577,10 @@ export default function RightPreviewDrawer({ previewState, onClose }) {
             {nonPdfText.loading ? (
               <span style={{ color: 'var(--text-muted)' }}>⏳ 載入第 {targetSinglePage} 頁內容中...</span>
             ) : nonPdfText.text ? (
-              (() => {
-                const shown = formatSourceSnippet(nonPdfText.text);
-                const shownEvidence = claim ? findEvidence(claim, shown).quotes : [];
-                return renderEvidenceText(shown, shownEvidence, previewState?.highlightQuery || '', evidenceMarkRef);
-              })()
+              renderHighlightedSnippet(
+                formatSourceSnippet(nonPdfText.text),
+                previewState?.highlightQuery || snippet
+              )
             ) : (
               <span style={{ color: 'var(--text-muted)' }}>暫無第 {targetSinglePage} 頁可顯示內容</span>
             )}
@@ -1900,21 +1775,6 @@ export default function RightPreviewDrawer({ previewState, onClose }) {
                         background: 'rgba(250, 204, 21, 0.38)',
                         borderBottom: '2px solid rgba(234, 179, 8, 0.8)',
                         borderRadius: '2px',
-                      }}
-                    />
-                  ))}
-                  {(lightboxPdfState.strongHighlights || []).map((box, idx) => (
-                    <div
-                      key={`ls${idx}`}
-                      style={{
-                        position: 'absolute',
-                        left: `${box.left - 2}px`,
-                        top: `${box.top - 1}px`,
-                        width: `${box.width + 4}px`,
-                        height: `${box.height + 2}px`,
-                        background: 'rgba(249, 115, 22, 0.30)',
-                        outline: '2px solid #ea580c',
-                        borderRadius: '3px',
                       }}
                     />
                   ))}

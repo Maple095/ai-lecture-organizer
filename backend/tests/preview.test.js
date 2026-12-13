@@ -63,7 +63,7 @@ describe('Gemini 404 fix & PPTX HTML preview', () => {
       }
       return { rowCount: 0, rows: [] };
     });
-    jest.spyOn(storageAdapter, 'readFile').mockResolvedValue(fs.readFileSync(file));
+    jest.spyOn(storageAdapter, 'resolveSafePath').mockReturnValue(file);
 
     const app = createApp({ testUser: { id: 'u1', email: 'a@b.com', displayName: 'U' } });
     const res = await request(app).get('/api/documents/p1/preview');

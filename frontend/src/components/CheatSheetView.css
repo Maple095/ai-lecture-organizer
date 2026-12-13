@@ -583,7 +583,6 @@
 
 .a4-card-top {
   display: flex;
-  flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
   gap: 6px;
@@ -591,8 +590,6 @@
 }
 
 .a4-card-concept {
-  flex: 1 1 110px;
-  min-width: 0;
   font-size: 12px;
   font-weight: 700;
   color: #0f172a;
@@ -603,8 +600,7 @@
   display: flex;
   align-items: center;
   gap: 4px;
-  flex-shrink: 1;
-  margin-left: auto;
+  flex-shrink: 0;
   flex-wrap: wrap;
   justify-content: flex-end;
 }
@@ -913,26 +909,4 @@
     border-right: none;
     border-bottom: 1px solid var(--border-color);
   }
-}
-
-/* A4 頁數提示 */
-.a4-fit-pill {
-  margin-left: 10px;
-  padding: 3px 10px;
-  border-radius: 999px;
-  font-size: 11.5px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-.a4-fit-pill.ok { background: rgba(16, 185, 129, 0.14); color: #047857; }
-.a4-fit-pill.warn { background: rgba(245, 158, 11, 0.16); color: #b45309; }
-.a4-fit-pill.over { background: rgba(225, 29, 72, 0.14); color: #be123c; }
-
-/* 卡片內文沿用卡片字級（原本被 .markdown-body 的 0.9rem 放大），A4 才排得密 */
-.a4-paper-sheet .markdown-body {
-  font-size: inherit;
-  line-height: inherit;
-}
-.a4-card .cheatsheet-markdown .markdown-body p {
-  margin: 0 0 4px 0;
 }

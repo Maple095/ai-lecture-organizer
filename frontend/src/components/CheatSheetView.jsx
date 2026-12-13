@@ -1,14 +1,10 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { apiFetch, safeParseJsonResponse } from '../utils/api';
 import { readStoredAiSettings } from './AiSettingsModal';
-import { exportElementToPdfBlob, exportElementToSingleA4Pdf } from '../utils/notePdfGenerator';
+import { exportElementToPdfBlob } from '../utils/notePdfGenerator';
 import MarkdownRenderer from './MarkdownRenderer';
 import RightPreviewDrawer from './RightPreviewDrawer';
 import './CheatSheetView.css';
-
-const A4_HEIGHT_PX = 1123;
-// 超過一頁但在這個比例內，下載時等比例縮小成單頁（字級約縮到 80% 仍可閱讀）
-const MAX_SHRINK_RATIO = 1.25;
 
 const FOCUS_MODES = [
   { id: 'comprehensive', label: '全能綜合', desc: '涵蓋核心定義、公式與考點' },
@@ -49,8 +45,6 @@ export default function CheatSheetView({
   const [heatmapStripOpen, setHeatmapStripOpen] = useState(true);
 
   const paperRef = useRef(null);
-  // 目前內容換算成幾頁 A4（1123px = 297mm），用來提示是否能塞進一張紙
-  const [pageFill, setPageFill] = useState(1);
   const hasFetchedDocsRef = useRef(false);
 
   useEffect(() => {
@@ -328,8 +322,6 @@ export default function CheatSheetView({
       snippet: item.sourceQuote || `${item.concept || ''} ${item.content || ''}`.trim(),
       sourceQuote: item.sourceQuote || '',
       highlightQuery: item.concept || '',
-      // 讓預覽抽屜比對「這張卡片的說法」與原文，標出確切依據的句子
-      answerSentence: `${item.concept ? `${item.concept}：` : ''}${item.content || ''}`.replace(/\$/g, '').trim(),
       citedPages,
     };
     if (onOpenPreview) {
@@ -339,38 +331,16 @@ export default function CheatSheetView({
     }
   };
 
-  useEffect(() => {
-    const el = paperRef.current;
-    if (!el || typeof ResizeObserver === 'undefined') return undefined;
-    const measure = () => {
-      // 紙張有 min-height: 1123px，量的是實際內容高度
-      const content = el.firstElementChild;
-      const footer = el.querySelector('.a4-footer');
-      const styles = getComputedStyle(el);
-      const padding = (parseFloat(styles.paddingTop) || 0) + (parseFloat(styles.paddingBottom) || 0);
-      const contentHeight = (content?.offsetHeight || 0) + (footer ? footer.offsetHeight + 16 : 0) + padding;
-      setPageFill(Math.max(contentHeight, 1) / A4_HEIGHT_PX);
-    };
-    measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(el);
-    if (el.firstElementChild) ro.observe(el.firstElementChild);
-    return () => ro.disconnect();
-  }, [cheatSheet, columns, editMode, loading]);
-
-  const fitsOnOnePage = pageFill <= 1.02;
-  const canShrinkToOnePage = pageFill <= MAX_SHRINK_RATIO;
-
   const handleDownloadPdf = async () => {
     if (!paperRef.current || !cheatSheet) return;
     setExporting(true);
     setError('');
     try {
       const safeTitle = (cheatSheet.title || '考前大抄').replace(/[^\w\u4e00-\u9fa5\-_]/g, '_');
-      // 一張紙放得下（或略超過、可等比例縮小）就輸出單頁 A4，否則才分頁
-      const { blob, filename, pageCount } = canShrinkToOnePage
-        ? await exportElementToSingleA4Pdf(paperRef.current, `${safeTitle}.pdf`)
-        : await exportElementToPdfBlob(paperRef.current, `${safeTitle}.pdf`);
+      const { blob, filename } = await exportElementToPdfBlob(
+        paperRef.current,
+        `${safeTitle}.pdf`
+      );
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -378,9 +348,8 @@ export default function CheatSheetView({
       document.body.appendChild(a);
       a.click();
       a.remove();
-      // 太早釋放網址會讓部分瀏覽器把檔名變成 download
-      setTimeout(() => URL.revokeObjectURL(url), 1500);
-      showToast(pageCount === 1 ? '已下載單頁 A4 PDF' : `已下載 A4 PDF（共 ${pageCount} 頁）`);
+      URL.revokeObjectURL(url);
+      showToast('已下載 A4 PDF');
     } catch (err) {
       setError(err.message || '匯出 PDF 失敗');
     } finally {
@@ -706,19 +675,6 @@ export default function CheatSheetView({
                 </button>
               ))}
             </div>
-            {cheatSheet && !loading && (
-              <span
-                data-testid="a4-fit-indicator"
-                className={`a4-fit-pill ${fitsOnOnePage ? 'ok' : canShrinkToOnePage ? 'warn' : 'over'}`}
-                title="以 A4（210mm × 297mm）計算目前內容的高度"
-              >
-                {fitsOnOnePage
-                  ? '📏 剛好一張 A4'
-                  : canShrinkToOnePage
-                    ? `📏 約 ${pageFill.toFixed(1)} 頁，下載時自動縮成一張 A4`
-                    : `📏 約 ${Math.ceil(pageFill)} 頁 A4，建議按「一鍵濃縮」`}
-              </span>
-            )}
             {toast && <span className="cheatsheet-toast">✓ {toast}</span>}
           </div>
 

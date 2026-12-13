@@ -14,7 +14,6 @@ import {
   deleteStudyNote,
   generateQuiz,
   generateFlashcards,
-  generateStudyMap,
 } from '../services/aiService.js';
 
 function handleAiError(res, err, next) {
@@ -28,9 +27,6 @@ function handleAiError(res, err, next) {
       '尚未設定 AI API Key。請於上方「AI 設定」面板填入您的 API Key，或在伺服器設定 OPENAI_API_KEY 環境變數。',
       400
     );
-  }
-  if (err.message && /^AI_[A-Z_]+_PARSE_ERROR/.test(err.message)) {
-    return errorResponse(res, 'AI_PARSE_ERROR', 'AI 回傳的格式不完整，請再按一次重新生成', 502);
   }
   return next(err);
 }
@@ -495,30 +491,6 @@ router.post('/flashcards', async (req, res, next) => {
       documentIds,
       topic,
       count,
-      apiKey: apiKey || aiConfig?.apiKey,
-      baseUrl: baseUrl || aiConfig?.baseUrl,
-      model: model || aiConfig?.model,
-    });
-    return successResponse(res, result, 200);
-  } catch (err) {
-    return handleAiError(res, err, next);
-  }
-});
-
-/**
- * @route POST /api/chat/study-map
- * @desc 一鍵生成心智圖與重點表格（可同時存成學習筆記）
- */
-router.post('/study-map', async (req, res, next) => {
-  try {
-    const { courseId, documentId, documentIds, topic, saveAsNote, apiKey, baseUrl, model, aiConfig } = req.body || {};
-    const result = await generateStudyMap({
-      userId: req.user.id,
-      courseId,
-      documentId,
-      documentIds,
-      topic,
-      saveAsNote: Boolean(saveAsNote),
       apiKey: apiKey || aiConfig?.apiKey,
       baseUrl: baseUrl || aiConfig?.baseUrl,
       model: model || aiConfig?.model,
