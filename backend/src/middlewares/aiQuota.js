@@ -9,6 +9,7 @@ export const AI_FEATURES = {
   '/api/chat/study-notes': 'study_notes',
   '/api/chat/quiz': 'quiz',
   '/api/chat/flashcards': 'flashcards',
+  '/api/chat/study-map': 'study_map',
   '/api/analytics/heatmap/analyze': 'heatmap',
   '/api/analytics/heatmap/predict': 'exam_predict',
   '/api/analytics/graph/build': 'concept_graph',
