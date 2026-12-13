@@ -191,6 +191,32 @@ function sendResolvedWithRange(req, res, { doc, resolved, disposition = 'inline'
   return res.send(resolved.buffer);
 }
 
+/**
+ * 安全執行背景解析任務：確保任何未預期例外都會寫回 status = 'error' 與 error_message，絕不靜默卡死在 pending
+ */
+function launchBackgroundParse(documentId, { apiKey } = {}) {
+  (async () => {
+    try {
+      await query(
+        `UPDATE documents SET status = 'processing', error_message = NULL, updated_at = NOW() WHERE id = $1;`,
+        [documentId]
+      );
+      await processDocument(documentId, { apiKey });
+    } catch (err) {
+      const msg = err?.message || '背景解析發生未預期錯誤';
+      console.warn(`[Background Parse Error] Doc ${documentId}: ${msg}`);
+      try {
+        await query(
+          `UPDATE documents SET status = 'error', error_message = $1, updated_at = NOW() WHERE id = $2;`,
+          [msg, documentId]
+        );
+      } catch (dbErr) {
+        console.error(`[Background Parse DB Update Error] Doc ${documentId}:`, dbErr.message);
+      }
+    }
+  })();
+}
+
 // 所有文件操作強制通過身分驗證
 router.use(requireAuth);
 
@@ -217,9 +243,12 @@ router.post('/upload', handleSingleUpload, async (req, res, next) => {
     // 非同步自動觸發背景解析 (不阻塞 HTTP 回應；測試環境下避免懸掛未等待之非同步連線)
     if (config.env !== 'test') {
       const groqApiKey = req.headers['x-groq-api-key'] || req.body?.groqApiKey || req.body?.apiKey || null;
-      processDocument(document.id, { apiKey: groqApiKey }).catch(err => {
-        console.warn(`[Background Parse Notice] Doc ${document.id}: ${err.message}`);
-      });
+      await query(
+        `UPDATE documents SET status = 'processing', updated_at = NOW() WHERE id = $1;`,
+        [document.id]
+      ).catch(() => {});
+      document.status = 'processing';
+      launchBackgroundParse(document.id, { apiKey: groqApiKey });
     }
 
     return successResponse(res, document, 201, '檔案上傳成功，已持久化保存');
@@ -279,10 +308,15 @@ router.post('/:id/reparse', async (req, res, next) => {
       hasDiskFile = false;
     }
 
-    let hasBinary = Boolean(doc?.hasBinary || doc?.has_binary);
+    let hasBinary = Boolean(doc?.hasBinary || doc?.has_binary || doc?.storage_key);
     if (!hasDiskFile && !hasBinary) {
       const binRes = await query(
-        'SELECT (file_data IS NOT NULL) AS has_binary FROM documents WHERE id = $1 AND user_id = $2;',
+        `SELECT (
+           file_data IS NOT NULL
+           OR storage_key IS NOT NULL
+           OR EXISTS(SELECT 1 FROM document_blobs db WHERE db.document_id = documents.id)
+         ) AS has_binary
+         FROM documents WHERE id = $1 AND user_id = $2;`,
         [doc.id, req.user.id]
       );
       hasBinary = Boolean(binRes.rows[0]?.has_binary);
@@ -307,9 +341,7 @@ router.post('/:id/reparse', async (req, res, next) => {
 
     const groqApiKey = req.headers['x-groq-api-key'] || req.body?.groqApiKey || req.body?.apiKey || null;
     if (config.env !== 'test') {
-      processDocument(doc.id, { apiKey: groqApiKey }).catch(err => {
-        console.warn(`[Background Reparse Notice] Doc ${doc.id}: ${err.message}`);
-      });
+      launchBackgroundParse(doc.id, { apiKey: groqApiKey });
     }
 
     return successResponse(res, { id: doc.id, status: 'processing' }, 200, '已啟動重新解析');

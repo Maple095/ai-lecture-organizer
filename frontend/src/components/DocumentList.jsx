@@ -222,7 +222,7 @@ export default function DocumentList({
       case 'cancelled':
         return <span style={{ ...baseStyle, backgroundColor: 'var(--surface-muted)', color: 'var(--text-muted)' }}>已取消</span>;
       default:
-        return <span style={{ ...baseStyle, backgroundColor: 'var(--primary-light)', color: 'var(--primary)' }}>等待處理 (pending)</span>;
+        return <span style={{ ...baseStyle, backgroundColor: 'var(--primary-light)', color: 'var(--primary)' }}>等待處理</span>;
     }
   }
 
@@ -462,7 +462,7 @@ export default function DocumentList({
                     </td>
                     <td style={{ padding: '0.75rem 0.5rem', textAlign: 'right' }}>
                       <div style={{ display: 'inline-flex', gap: '0.35rem' }}>
-                        {(doc.status === 'failed' || doc.status === 'error') && (
+                        {(doc.status === 'failed' || doc.status === 'error' || doc.status === 'pending') && (
                           <button
                             type="button"
                             disabled={reparsingId === doc.id}

@@ -23,6 +23,17 @@ async function runStartupMigration() {
       }),
     ]);
     console.log('[Startup] Migration completed');
+
+    const recoverRes = await pool.query(
+      `UPDATE documents
+       SET status = 'error',
+           error_message = '伺服器重啟或連線中斷導致處理未完成，請點擊「重新解析」或重新上傳',
+           updated_at = NOW()
+       WHERE status IN ('pending', 'processing');`
+    );
+    if (recoverRes.rowCount > 0) {
+      console.log(`[Startup] Recovered ${recoverRes.rowCount} interrupted document(s) to error state`);
+    }
   } catch (err) {
     console.error('[Startup Migration Warning] Failed to run automatic migration:', err.message);
   } finally {
