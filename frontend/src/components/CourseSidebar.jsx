@@ -12,6 +12,7 @@ const PRESET_COLORS = [
 
 export default function CourseSidebar({
   courses,
+  documents = null,
   selectedCourseId,
   onSelectCourse,
   onCoursesChanged,
@@ -254,7 +255,9 @@ export default function CourseSidebar({
                 padding: '0.05rem 0.4rem',
                 borderRadius: '9999px',
               }}>
-                {course.document_count ?? 0}
+                {Array.isArray(documents)
+                  ? documents.filter((d) => d.course_id === course.id && !d.is_notebook_asset).length
+                  : (course.document_count ?? 0)}
               </span>
             </div>
 

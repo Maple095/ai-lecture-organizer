@@ -51,6 +51,7 @@ describe('Module 2: Courses, Tags & Document Filtering/Sorting Tests', () => {
       jest.spyOn(pool, 'query').mockImplementation(async (sql, params) => {
         if (typeof sql === 'string' && sql.includes('FROM courses c')) {
           expect(params[0]).toBe(mockUserId);
+          expect(sql).toContain('d.is_notebook_asset IS FALSE OR d.is_notebook_asset IS NULL');
           return {
             rowCount: 1,
             rows: [{

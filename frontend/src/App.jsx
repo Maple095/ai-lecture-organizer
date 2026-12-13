@@ -26,6 +26,7 @@ function MainDashboard() {
 
   const [refreshTrigger, setRefreshTrigger] = useState(0);
   const [courses, setCourses] = useState([]);
+  const [libraryDocuments, setLibraryDocuments] = useState(null);
   const [selectedCourseId, setSelectedCourseId] = useState('all');
   const [targetNotebookId, setTargetNotebookId] = useState(null);
 
@@ -45,17 +46,41 @@ function MainDashboard() {
     }
   }, [user]);
 
+  const loadLibraryDocuments = useCallback(async () => {
+    if (!user) {
+      setLibraryDocuments(null);
+      return;
+    }
+    try {
+      const res = await apiFetch('/api/documents?page=1&limit=100');
+      const json = await res.json();
+      if (res.ok && json.success) {
+        const items = json.data?.items || [];
+        const total = Number(json.data?.pagination?.total ?? items.length);
+        setLibraryDocuments(total <= items.length ? items : null);
+      }
+    } catch (err) {
+      console.error('Failed to load library documents:', err);
+    }
+  }, [user]);
+
   useEffect(() => {
     loadCourses();
-  }, [loadCourses]);
+    loadLibraryDocuments();
+  }, [loadCourses, loadLibraryDocuments]);
+
+  function handleDocumentsChanged() {
+    loadCourses();
+    loadLibraryDocuments();
+  }
 
   function handleUploadSuccess() {
     setRefreshTrigger((prev) => prev + 1);
-    loadCourses();
+    handleDocumentsChanged();
   }
 
   function handleCoursesChanged() {
-    loadCourses();
+    handleDocumentsChanged();
     setRefreshTrigger((prev) => prev + 1);
   }
 
@@ -121,7 +146,7 @@ function MainDashboard() {
           leftSidebarOpen={leftSidebarOpen}
           onOpenAiSettings={() => setAiSettingsOpen(true)}
           refreshTrigger={refreshTrigger}
-          onDocumentsChanged={loadCourses}
+          onDocumentsChanged={handleDocumentsChanged}
           courses={courses}
           pendingVideoAction={pendingVideoAction}
           onClearPendingVideoAction={() => setPendingVideoAction(null)}
@@ -132,6 +157,7 @@ function MainDashboard() {
         <div style={{ maxWidth: '1000px', margin: '0 auto' }}>
           <CourseSidebar
             courses={courses}
+            documents={libraryDocuments}
             selectedCourseId={selectedCourseId}
             onSelectCourse={setSelectedCourseId}
             onCoursesChanged={handleCoursesChanged}
@@ -145,7 +171,7 @@ function MainDashboard() {
             refreshTrigger={refreshTrigger}
             courses={courses}
             selectedCourseId={selectedCourseId}
-            onDocumentsChanged={loadCourses}
+            onDocumentsChanged={handleDocumentsChanged}
             onWatchVideo={(doc) => {
               setPendingVideoAction({ type: 'watch', doc });
               setActiveView('workspace');

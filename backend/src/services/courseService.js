@@ -21,7 +21,10 @@ export async function listCourses(userId) {
            c.created_at, c.updated_at,
            COUNT(d.id)::int AS document_count
     FROM courses c
-    LEFT JOIN documents d ON d.course_id = c.id AND d.user_id = c.user_id
+    LEFT JOIN documents d
+      ON d.course_id = c.id
+     AND d.user_id = c.user_id
+     AND (d.is_notebook_asset IS FALSE OR d.is_notebook_asset IS NULL)
     WHERE c.user_id = $1
     GROUP BY c.id
     ORDER BY c.created_at DESC, c.name ASC;
