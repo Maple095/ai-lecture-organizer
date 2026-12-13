@@ -1,7 +1,9 @@
 import { createApp } from './app.js';
-import { config } from './config/index.js';
+import { config, assertProductionSecrets } from './config/index.js';
 import { pool } from './db/index.js';
 import { runMigration } from './db/migrate.js';
+
+assertProductionSecrets();
 
 const app = createApp();
 

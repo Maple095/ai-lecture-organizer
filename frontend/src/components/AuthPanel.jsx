@@ -88,7 +88,7 @@ export default function AuthPanel({ onSuccess, embedded = false }) {
         setResetToken(json.data.resetToken);
         setInfoMessage(`已為您產生重設驗證碼（15 分鐘內有效）：${json.data.resetToken}`);
       } else {
-        setInfoMessage('若該 Email 已註冊，重設驗證碼已發送（請查看信箱或後端伺服器日誌，15 分鐘內有效）。');
+        setInfoMessage('若該 Email 已註冊，重設驗證碼已發送（請查看信箱，包含垃圾郵件匣，15 分鐘內有效）。');
       }
       setForgotStep(2);
     } catch (err) {

@@ -3,6 +3,7 @@ import { query } from '../db/index.js';
 import { config } from '../config/index.js';
 import { searchService } from './searchService.js';
 import { aiProvider, AiProviderAdapter, resolveChatCompletionUrl } from '../ai/providerAdapter.js';
+import { isSafeExternalUrl } from '../utils/urlSafety.js';
 
 const DEFAULT_RETRY_DELAYS_MS = [1500, 3000];
 
@@ -139,16 +140,28 @@ export async function expandSearchQuery(provider, question, timeoutMs = 3000) {
 
 /**
  * 動態決定 AI Provider 實例：
- * 1. 前端傳入自訂 apiKey 時優先採用
+ * 1. 前端傳入自訂 apiKey 時優先採用，且自訂 baseUrl 必須通過 SSRF 安全檢查
  * 2. 否則回退伺服器預設環境變數 (DEFAULT_AI_* -> OPENAI_* -> config.ai)
+ *    ★ 使用伺服器金鑰時一律使用伺服器設定的 baseUrl，絕不採用前端傳入的 baseUrl，
+ *      避免伺服器金鑰被送到攻擊者指定的網址。
  */
 export function resolveAiProvider({ apiKey = null, baseUrl = null, model = null } = {}) {
   const customKey = typeof apiKey === 'string' ? apiKey.trim() : '';
+  const customBaseUrl = typeof baseUrl === 'string' ? baseUrl.trim() : '';
+  const customModel = (typeof model === 'string' && model.trim()) || '';
+
+  if (customBaseUrl && !isSafeExternalUrl(customBaseUrl)) {
+    const err = new Error('不允許的 AI API 端點：僅支援 https 的公開網址');
+    err.code = 'INVALID_AI_BASE_URL';
+    err.status = 400;
+    throw err;
+  }
+
   if (customKey) {
     return new AiProviderAdapter({
       apiKey: customKey,
-      baseUrl: (typeof baseUrl === 'string' && baseUrl.trim()) || process.env.DEFAULT_AI_BASE_URL || process.env.OPENAI_BASE_URL || config.ai.baseUrl,
-      model: (typeof model === 'string' && model.trim()) || process.env.DEFAULT_AI_MODEL || process.env.OPENAI_MODEL || config.ai.model,
+      baseUrl: customBaseUrl || process.env.DEFAULT_AI_BASE_URL || process.env.OPENAI_BASE_URL || config.ai.baseUrl,
+      model: customModel || process.env.DEFAULT_AI_MODEL || process.env.OPENAI_MODEL || config.ai.model,
     });
   }
 
@@ -159,8 +172,8 @@ export function resolveAiProvider({ apiKey = null, baseUrl = null, model = null 
   if (envApiKey) {
     return new AiProviderAdapter({
       apiKey: envApiKey,
-      baseUrl: (typeof baseUrl === 'string' && baseUrl.trim()) || envBaseUrl,
-      model: (typeof model === 'string' && model.trim()) || envModel,
+      baseUrl: envBaseUrl,
+      model: customModel || envModel,
     });
   }
 

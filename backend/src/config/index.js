@@ -42,3 +42,20 @@ export const config = {
     model: process.env.DEFAULT_AI_MODEL || process.env.OPENAI_MODEL || 'gpt-4o-mini',
   }
 };
+
+// ★ 安全修正：正式環境必須自行設定簽章密鑰。
+// 預設值寫在公開的 repo 上，任何人都能用它偽造登入 Session 與 JWT。
+const DEFAULT_SECRET = 'dev_session_secret_change_in_production_min_32_chars';
+export function assertProductionSecrets() {
+  if (!config.isProduction) return;
+  const problems = [];
+  if (!process.env.SESSION_SECRET || process.env.SESSION_SECRET === DEFAULT_SECRET || process.env.SESSION_SECRET.length < 32) {
+    problems.push('SESSION_SECRET 未設定或長度不足 32 字元');
+  }
+  if (config.jwt.secret === DEFAULT_SECRET || config.jwt.secret.length < 32) {
+    problems.push('JWT_SECRET（或 SESSION_SECRET）未設定或長度不足 32 字元');
+  }
+  if (problems.length > 0) {
+    throw new Error(`[Config] 正式環境設定不安全，拒絕啟動：${problems.join('；')}`);
+  }
+}
