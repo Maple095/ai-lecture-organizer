@@ -9,7 +9,8 @@
     "dev": "nodemon src/index.js",
     "db:migrate": "node src/db/migrate.js",
     "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js --runInBand --forceExit",
-    "worker": "node src/worker.js"
+    "worker": "node src/worker.js",
+    "seed:demo": "node src/scripts/seedDemo.js"
   },
   "keywords": [
     "lecture-organizer",

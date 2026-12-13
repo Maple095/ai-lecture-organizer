@@ -11,6 +11,21 @@
 
 ---
 
+## [2026-12-13] 期末 Demo 範例帳號
+
+### 新增
+- **`npm run seed:demo`**（新增 `backend/src/scripts/seedDemo.js`）：一鍵建立 Demo 用的範例帳號與示範資料。
+  - 帳號預設 `demo@lecture-demo.local`（`DEMO_EMAIL` 可改），密碼由 `DEMO_PASSWORD` 提供；沒提供就隨機產生並印在畫面上。密碼不寫進公開的 repo。
+  - 示範資料：2 門課（雲端運算、資料庫系統）、4 份已解析完成的講義（可直接搜尋與 AI 問答）、5 張到期的間隔複習卡、1 個 30 天有效的課程分享連結。
+  - 可重複執行：每次都重設密碼並重建這個帳號的示範資料，Demo 前跑一次就回到乾淨狀態；只會動到範例帳號自己的資料。
+
+### 部署注意
+- Render 免費方案沒有 Shell，可以在自己電腦的 `backend` 目錄執行，連到 Render 資料庫的 **External Database URL**：
+  `DATABASE_URL='<External Database URL>' PGSSL=true DEMO_PASSWORD='<密碼>' APP_URL='https://<你的網址>' npm run seed:demo`
+- 示範講義是小型文字檔，會同時存進 PostgreSQL（BYTEA），所以從自己電腦執行也能在 Render 上正常預覽與下載。
+
+---
+
 ## [2026-12-13] 進階功能 3：使用量儀表板與配額、課程唯讀分享
 
 ### 新增
