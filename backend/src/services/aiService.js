@@ -4,6 +4,7 @@ import { config } from '../config/index.js';
 import { searchService } from './searchService.js';
 import { aiProvider, AiProviderAdapter, resolveChatCompletionUrl } from '../ai/providerAdapter.js';
 import { isSafeExternalUrl } from '../utils/urlSafety.js';
+import { hybridSearchChunks } from './embeddingService.js';
 
 const DEFAULT_RETRY_DELAYS_MS = [1500, 3000];
 
@@ -220,15 +221,22 @@ export async function retrieveRagContext({
   const searchQueryStr = await expandSearchQuery(activeProvider, question);
 
   // 1. 檢索相關講義 Chunks (支援單一/多講義或單一課程範圍，嚴格多租戶隔離)
-  let chunks = await searchService.searchChunks({
+  //    有啟用語意搜尋時用混合搜尋（全文 + pgvector），否則只用全文檢索
+  const scope = {
     userId,
-    queryStr: searchQueryStr,
-    mode: 'or',
     courseId: courseId || null,
     documentId: documentId || null,
     documentIds: Array.isArray(documentIds) ? documentIds : null,
     limit: 8,
-  });
+  };
+  let { items: chunks } = await hybridSearchChunks(
+    { ...scope, queryStr: searchQueryStr, mode: 'or' },
+    {
+      keywordSearch: (p) => searchService.searchChunks(p),
+      // 語意向量用原始問題（擴充後的關鍵字串對向量搜尋沒有幫助）
+      semanticQuery: question,
+    }
+  );
 
   // 2. 退回機制 (Broad-Query Fallback)：若全文檢索回傳 0 筆，改依 chunk_index 由小到大撈取前 8 個已解析段落
   if (chunks.length === 0) {

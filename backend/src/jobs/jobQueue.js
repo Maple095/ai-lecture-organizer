@@ -10,7 +10,7 @@ import { encryptJson, decryptJson } from '../utils/secretBox.js';
  */
 
 // 這些錯誤重跑也不會成功，直接標為失敗
-const NON_RETRYABLE = ['DOCUMENT_NOT_FOUND', 'FILE_NOT_FOUND', 'FILE_CORRUPTED', 'UNSUPPORTED', 'CONCURRENT_MUTATION'];
+const NON_RETRYABLE = ['DOCUMENT_NOT_FOUND', 'FILE_NOT_FOUND', 'FILE_CORRUPTED', 'UNSUPPORTED', 'CONCURRENT_MUTATION', 'EMBEDDING_NOT_CONFIGURED'];
 
 export function isRetryableError(err) {
   const msg = String(err?.message || '');
@@ -23,22 +23,37 @@ export function backoffSeconds(attempts) {
 }
 
 /**
- * 把「解析文件」排進佇列。同一份文件尚未開始的舊工作會被取代。
- * @param {{ documentId: string, userId: string, apiKey?: string|null, baseUrl?: string|null }} params
+ * 排入一個工作。同一份文件、同一種類型尚未開始的舊工作會被取代。
+ * @param {{ type: string, documentId?: string, userId?: string, payload?: object|null }} params
  */
-export async function enqueueDocumentProcessing({ documentId, userId, apiKey = null, baseUrl = null }, query = defaultQuery) {
-  const payload = apiKey || baseUrl ? encryptJson({ apiKey, baseUrl }) : null;
-  await query(
-    `DELETE FROM processing_jobs WHERE document_id = $1 AND status = 'queued';`,
-    [documentId]
-  );
+export async function enqueueJob({ type, documentId = null, userId = null, payload = null }, query = defaultQuery) {
+  const encrypted = payload ? encryptJson(payload) : null;
+  if (documentId) {
+    await query(
+      `DELETE FROM processing_jobs WHERE document_id = $1 AND job_type = $2 AND status = 'queued';`,
+      [documentId, type]
+    );
+  }
   const res = await query(
     `INSERT INTO processing_jobs (job_type, document_id, user_id, status, max_attempts, payload_encrypted)
-     VALUES ('process_document', $1, $2, 'queued', $3, $4)
-     RETURNING id, status, created_at;`,
-    [documentId, userId, config.jobs.maxAttempts, payload]
+     VALUES ($1, $2, $3, 'queued', $4, $5)
+     RETURNING id, job_type, status, created_at;`,
+    [type, documentId, userId, config.jobs.maxAttempts, encrypted]
   );
   return res.rows[0];
+}
+
+/**
+ * 把「解析文件」排進佇列（使用者的 API Key 會加密保存）
+ */
+export function enqueueDocumentProcessing({ documentId, userId, apiKey = null, baseUrl = null }, query = defaultQuery) {
+  const payload = apiKey || baseUrl ? { apiKey, baseUrl } : null;
+  return enqueueJob({ type: 'process_document', documentId, userId, payload }, query);
+}
+
+/** 把「建立語意搜尋向量」排進佇列 */
+export function enqueueDocumentEmbedding({ documentId, userId }, query = defaultQuery) {
+  return enqueueJob({ type: 'embed_document', documentId, userId }, query);
 }
 
 /**
@@ -109,7 +124,7 @@ export async function failJob(job, err, query = defaultQuery) {
       [job.id, delay, message]
     );
     // 讓前端顯示「等待重試」而不是「失敗」
-    if (job.documentId) {
+    if (job.documentId && (job.type || 'process_document') === 'process_document') {
       await query(
         `UPDATE documents SET status = 'pending', error_message = $2, updated_at = NOW() WHERE id = $1;`,
         [job.documentId, `第 ${job.attempts} 次解析失敗，${delay} 秒後自動重試：${message}`]

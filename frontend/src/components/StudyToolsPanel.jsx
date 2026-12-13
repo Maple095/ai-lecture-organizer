@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import MarkdownRenderer from './MarkdownRenderer';
 import InteractiveQuizCard from './InteractiveQuizCard';
 import InteractiveFlashcard from './InteractiveFlashcard';
+import ReviewPanel from './ReviewPanel';
 import RightPreviewDrawer from './RightPreviewDrawer';
 import { ImportToNotebookModal } from './NotebookWorkspace';
 import { readStoredAiSettings } from './AiSettingsModal';
@@ -429,6 +430,9 @@ export default function StudyToolsPanel({ courses = [], onDocumentsChanged, onOp
 
       {/* 互動式 5 題隨堂測驗與錯題本 */}
       <InteractiveQuizCard questions={quizQuestions} scopeLabel={currentScopeLabel} />
+
+      {/* SM-2 間隔複習：記憶卡與錯題依遺忘曲線排程 */}
+      <ReviewPanel />
 
       {/* 學習筆記檢視與歷史清單 */}
       {(activeNote || savedNotes.length > 0) && (

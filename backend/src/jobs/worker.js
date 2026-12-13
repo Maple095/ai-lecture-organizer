@@ -1,14 +1,22 @@
 import os from 'os';
 import { config } from '../config/index.js';
 import { processDocument } from '../services/pipelineService.js';
-import { claimNextJob, completeJob, failJob } from './jobQueue.js';
+import { embedDocumentChunks, isSemanticSearchEnabled } from '../services/embeddingService.js';
+import { claimNextJob, completeJob, failJob, enqueueDocumentEmbedding } from './jobQueue.js';
 
-const handlers = {
-  process_document: (job) =>
-    processDocument(job.documentId, {
+export const handlers = {
+  process_document: async (job) => {
+    const result = await processDocument(job.documentId, {
       apiKey: job.payload?.apiKey || null,
       baseUrl: job.payload?.baseUrl || null,
-    }),
+    });
+    // 解析完成後接著建立語意搜尋向量（有設定 Embeddings API 與 pgvector 時）
+    if (await isSemanticSearchEnabled()) {
+      await enqueueDocumentEmbedding({ documentId: job.documentId, userId: job.userId });
+    }
+    return result;
+  },
+  embed_document: (job) => embedDocumentChunks(job.documentId),
 };
 
 /**

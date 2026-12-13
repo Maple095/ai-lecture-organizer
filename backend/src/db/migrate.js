@@ -1,4 +1,5 @@
 import { pool, query } from './index.js';
+import { config } from '../config/index.js';
 
 export const ddl = `
 -- 啟用 UUID 擴充
@@ -278,13 +279,77 @@ CREATE TABLE IF NOT EXISTS "processing_jobs" (
 );
 CREATE INDEX IF NOT EXISTS "idx_processing_jobs_queue" ON "processing_jobs"("status", "run_after");
 CREATE INDEX IF NOT EXISTS "idx_processing_jobs_document" ON "processing_jobs"("document_id");
+
+-- 進階功能：SM-2 間隔複習（記憶卡與錯題依遺忘曲線排程）
+CREATE TABLE IF NOT EXISTS "review_cards" (
+  "id" uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  "user_id" uuid NOT NULL REFERENCES "users"("id") ON DELETE CASCADE,
+  "course_id" uuid REFERENCES "courses"("id") ON DELETE SET NULL,
+  "document_id" uuid REFERENCES "documents"("id") ON DELETE SET NULL,
+  "card_type" varchar(20) NOT NULL DEFAULT 'flashcard',
+  "front" text NOT NULL,
+  "back" text NOT NULL DEFAULT '',
+  "source_doc" varchar(255),
+  "page_number" integer,
+  "front_hash" varchar(64) NOT NULL,
+  "ease_factor" real NOT NULL DEFAULT 2.5,
+  "interval_days" integer NOT NULL DEFAULT 0,
+  "repetitions" integer NOT NULL DEFAULT 0,
+  "lapses" integer NOT NULL DEFAULT 0,
+  "due_at" timestamptz NOT NULL DEFAULT now(),
+  "last_reviewed_at" timestamptz,
+  "created_at" timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT "uq_review_cards_user_front" UNIQUE ("user_id", "card_type", "front_hash")
+);
+CREATE INDEX IF NOT EXISTS "idx_review_cards_due" ON "review_cards"("user_id", "due_at");
+
+CREATE TABLE IF NOT EXISTS "review_logs" (
+  "id" uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  "card_id" uuid NOT NULL REFERENCES "review_cards"("id") ON DELETE CASCADE,
+  "user_id" uuid NOT NULL REFERENCES "users"("id") ON DELETE CASCADE,
+  "grade" smallint NOT NULL CHECK (grade BETWEEN 0 AND 5),
+  "interval_days" integer NOT NULL,
+  "ease_factor" real NOT NULL,
+  "reviewed_at" timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS "idx_review_logs_user_time" ON "review_logs"("user_id", "reviewed_at");
 `;
+
+/**
+ * 語意搜尋用的 pgvector 資料表。資料庫沒有安裝 vector 擴充套件時只記錄警告，
+ * 系統自動退回原本的全文檢索，不影響其他功能。
+ */
+export async function runVectorMigration(dimensions = config.embedding.dimensions) {
+  const dims = Math.max(1, Math.min(2000, parseInt(dimensions, 10) || 768));
+  try {
+    await query('CREATE EXTENSION IF NOT EXISTS vector;');
+    await query(`
+      CREATE TABLE IF NOT EXISTS "chunk_embeddings" (
+        "chunk_id" uuid PRIMARY KEY REFERENCES "document_chunks"("id") ON DELETE CASCADE,
+        "document_id" uuid NOT NULL REFERENCES "documents"("id") ON DELETE CASCADE,
+        "user_id" uuid NOT NULL REFERENCES "users"("id") ON DELETE CASCADE,
+        "model" varchar(100) NOT NULL,
+        "embedding" vector(${dims}) NOT NULL,
+        "created_at" timestamptz NOT NULL DEFAULT now()
+      );
+      CREATE INDEX IF NOT EXISTS "idx_chunk_embeddings_user" ON "chunk_embeddings"("user_id");
+      CREATE INDEX IF NOT EXISTS "idx_chunk_embeddings_document" ON "chunk_embeddings"("document_id");
+      CREATE INDEX IF NOT EXISTS "idx_chunk_embeddings_hnsw" ON "chunk_embeddings" USING hnsw ("embedding" vector_cosine_ops);
+    `);
+    console.log(`[Migration] pgvector ready (dimensions=${dims}).`);
+    return true;
+  } catch (err) {
+    console.warn('[Migration] pgvector unavailable, semantic search disabled:', err.message);
+    return false;
+  }
+}
 
 export async function runMigration() {
   console.log('[Migration] Starting database migration...');
   try {
     await query(ddl);
     console.log('[Migration] All 10 database tables and indexes migrated successfully.');
+    await runVectorMigration();
     return true;
   } catch (err) {
     console.error('[Migration Error] Migration failed:', err.message);

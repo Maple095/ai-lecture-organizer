@@ -11,6 +11,49 @@
 
 ---
 
+## [2026-12-13] 進階功能 2：AI 學習（語意搜尋、間隔複習）
+
+### 新增
+- **pgvector 語意搜尋**（新增 `backend/src/services/embeddingService.js`、資料表 `chunk_embeddings`）
+  - 講義解析完成後，背景佇列自動把每個文字切片轉成向量（OpenAI 相容 Embeddings API，預設 `text-embedding-3-small`、768 維），存進 PostgreSQL pgvector，並建立 HNSW 索引。
+  - 用不同字眼也找得到意思相近的段落（例如搜「虛擬機」能找到寫「Hypervisor / VM」的段落）。
+  - **混合搜尋**：全文檢索與語意搜尋用 Reciprocal Rank Fusion 合併排名；語意搜尋未啟用或 API 失敗時自動退回全文檢索。
+  - `GET /api/search` 新增參數 `strategy=keyword|semantic|hybrid`（預設 keyword，原本呼叫方式不變）。
+  - 新 API：`GET /api/search/semantic/status`（索引進度）、`POST /api/search/semantic/reindex`（為舊講義補建向量）。
+  - AI 問答（RAG）檢索改用混合搜尋，回答更能找到相關段落。
+  - 只使用伺服器設定的金鑰與端點，不接受前端傳入網址（沿用 P0 的防 SSRF 原則）。
+  - 資料庫沒有 pgvector 時只會記錄警告，其他功能照常。
+- **SM-2 間隔複習**（新增 `backend/src/services/srsService.js`、`backend/src/routes/reviews.js`、資料表 `review_cards`、`review_logs`）
+  - 依 SuperMemo-2 演算法排程：答對間隔 1 天 → 6 天 → 上次間隔 × 難易係數；答錯從 1 天重來。
+  - API：`POST /api/reviews/cards`（加入卡片，自動去重）、`GET /api/reviews/due`、`POST /api/reviews/cards/:id/review`（自評 0~5 分）、`GET /api/reviews/stats`（今日待複習、已熟記、近 30 天記得率）、`GET /api/reviews/cards`、`DELETE /api/reviews/cards/:id`。
+- **前端**
+  - 搜尋面板新增「混合 / 關鍵字 / 語意」切換，結果顯示語意相似度（`SearchPanel.jsx`）。
+  - 新元件 `ReviewPanel.jsx`：今日待複習卡片、翻面、四段自評（忘了／困難／記得／很簡單）、下次複習時間。
+  - 記憶卡新增「📅 加入間隔複習」按鈕；測驗答錯的題目自動排入間隔複習（`InteractiveFlashcard.jsx`、`InteractiveQuizCard.jsx`、新增 `utils/reviews.js`）。
+- **測試**：`backend/tests/semantic.test.js`（8 項，含真實 pgvector 查詢與多租戶隔離）、`backend/tests/srs.test.js`（7 項）。
+
+### 變更
+- 背景佇列支援多種工作類型（`process_document`、`embed_document`）；向量工作失敗不會把講義狀態改回「待處理」。
+- CI 的 PostgreSQL 映像改為 `pgvector/pgvector:pg16`（`.github/workflows/ci.yml`）。
+
+### 部署注意
+| 變數 | 必填 | 說明 |
+|---|---|---|
+| `EMBEDDING_API_KEY` | 啟用語意搜尋時 | 未設定時沿用 `DEFAULT_AI_API_KEY` |
+| `EMBEDDING_BASE_URL` | 否 | 預設沿用 `DEFAULT_AI_BASE_URL`，再預設 OpenAI |
+| `EMBEDDING_MODEL` | 否 | 預設 `text-embedding-3-small` |
+| `EMBEDDING_DIMENSIONS` | 否 | 預設 768；**第一次建表後不要改**，改了要刪除 `chunk_embeddings` 重建 |
+| `SEMANTIC_SEARCH` | 否 | 設 `off` 可關閉語意搜尋 |
+
+- Render PostgreSQL 支援 pgvector，啟動時會自動執行 `CREATE EXTENSION vector`。
+- 已上傳的舊講義要在登入後呼叫一次 `POST /api/search/semantic/reindex` 補建向量。
+- 若伺服器金鑰是 Groq（沒有 Embeddings API），請另外設定 `EMBEDDING_API_KEY` / `EMBEDDING_BASE_URL` 指向 OpenAI，否則語意搜尋維持關閉、自動使用全文檢索。
+
+### 測試
+- 後端測試 172 項全數通過（原有 157 項 + 新增 15 項）；前端 `vite build` 成功。
+
+---
+
 ## [2026-12-13] 進階功能 1：雲端架構（物件儲存、背景佇列、一鍵部署）
 
 ### 新增

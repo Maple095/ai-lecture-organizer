@@ -17,6 +17,7 @@ import searchRouter from './routes/search.js';
 import chatRouter from './routes/chat.js';
 import analyticsRouter from './routes/analytics.js';
 import notebooksRouter from './routes/notebooks.js';
+import reviewsRouter from './routes/reviews.js';
 import { authLimiter, passwordResetLimiter, aiLimiter } from './middlewares/rateLimit.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -120,6 +121,7 @@ export function createApp(options = {}) {
   app.use('/api/chat', chatRouter);
   app.use('/api/analytics', analyticsRouter);
   app.use('/api/notebooks', notebooksRouter);
+  app.use('/api/reviews', reviewsRouter);
 
   // ★ 關鍵修正 2：API 路由未匹配攔截（確保 /api/* 的 404 不會誤導向前端 HTML）
   app.all('/api/*', notFoundHandler);

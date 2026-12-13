@@ -62,6 +62,16 @@ export const config = {
       'dev_session_secret_change_in_production_min_32_chars',
   },
 
+  // 語意搜尋（pgvector）：向量嵌入只使用伺服器設定的金鑰與端點，不接受前端傳入
+  embedding: {
+    apiKey: process.env.EMBEDDING_API_KEY || process.env.DEFAULT_AI_API_KEY || process.env.OPENAI_API_KEY || '',
+    baseUrl: process.env.EMBEDDING_BASE_URL || process.env.DEFAULT_AI_BASE_URL || process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1',
+    model: process.env.EMBEDDING_MODEL || 'text-embedding-3-small',
+    dimensions: parseInt(process.env.EMBEDDING_DIMENSIONS, 10) || 768,
+    batchSize: parseInt(process.env.EMBEDDING_BATCH_SIZE, 10) || 64,
+    disabled: process.env.SEMANTIC_SEARCH === 'off',
+  },
+
   ai: {
     apiKey: process.env.DEFAULT_AI_API_KEY || process.env.OPENAI_API_KEY || '',
     baseUrl: process.env.DEFAULT_AI_BASE_URL || process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1',

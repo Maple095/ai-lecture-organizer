@@ -1,10 +1,33 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { addReviewCards } from '../utils/reviews';
 
 export default function InteractiveFlashcard({ flashcards = [] }) {
   const [currentIdx, setCurrentIdx] = useState(0);
   const [flipped, setFlipped] = useState(false);
   const [masteredSet, setMasteredSet] = useState({}); // { [cardIndex]: 'mastered' | 'review' }
   const [onlyUnmastered, setOnlyUnmastered] = useState(false);
+  const [srsNotice, setSrsNotice] = useState('');
+  const [srsSaving, setSrsSaving] = useState(false);
+
+  async function handleAddToReview() {
+    try {
+      setSrsSaving(true);
+      const result = await addReviewCards(flashcards.map((c) => ({
+        cardType: 'flashcard',
+        front: c.front,
+        back: c.back,
+        sourceDoc: c.sourceDoc,
+        pageNumber: c.pageNumber,
+      })));
+      setSrsNotice(result.skipped > 0
+        ? `已加入 ${result.added} 張（${result.skipped} 張已在排程中）`
+        : `已加入 ${result.added} 張到間隔複習`);
+    } catch (err) {
+      setSrsNotice(`加入失敗：${err.message}`);
+    } finally {
+      setSrsSaving(false);
+    }
+  }
 
   const visibleCards = onlyUnmastered
     ? flashcards.filter((c, i) => masteredSet[c.index ?? i] !== 'mastered')
@@ -72,6 +95,18 @@ export default function InteractiveFlashcard({ flashcards = [] }) {
         <div style={{ fontWeight: 700, fontSize: '0.95rem', color: 'var(--primary)' }}>
           🃏 翻面學習記憶卡（已熟練 {masteredCount} / {flashcards.length}）
         </div>
+        <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center', flexWrap: 'wrap' }}>
+        {srsNotice && <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>{srsNotice}</span>}
+        <button
+          type="button"
+          className="secondary"
+          disabled={srsSaving}
+          onClick={handleAddToReview}
+          style={{ fontSize: '0.75rem', padding: '0.25rem 0.65rem' }}
+          title="依 SM-2 遺忘曲線自動安排複習時間"
+        >
+          {srsSaving ? '加入中...' : '📅 加入間隔複習'}
+        </button>
         <button
           type="button"
           className={onlyUnmastered ? 'primary' : 'secondary'}
@@ -80,6 +115,7 @@ export default function InteractiveFlashcard({ flashcards = [] }) {
         >
           {onlyUnmastered ? '顯示全部卡片' : '只練習未熟練卡片'}
         </button>
+        </div>
       </div>
 
       {!currentCard ? (
