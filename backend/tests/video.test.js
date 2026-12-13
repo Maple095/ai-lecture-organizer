@@ -2,6 +2,7 @@ import { jest } from '@jest/globals';
 import request from 'supertest';
 import { createApp } from '../src/app.js';
 import { pool } from '../src/db/index.js';
+import { storageAdapter } from '../src/storage/index.js';
 import { MAX_MEDIA_FILE_SIZE_BYTES, MEDIA_EXTENSIONS } from '../src/services/documentService.js';
 import { formatTimestampLabel, WHISPER_SEGMENT_MAX_BYTES, SEGMENT_DURATION_SECONDS } from '../src/services/mediaParser.js';
 
@@ -93,40 +94,46 @@ describe('Video & Transcript Chunks Tests', () => {
     expect(okRes.body.data.status).toBe('processing');
   });
 
-  test('GET /api/documents/:id/stream supports HTTP 206 Partial Content Range requests from document_blobs', async () => {
+  test('GET /api/documents/:id/stream supports HTTP 206 Partial Content from disk and returns 404 when missing without querying BYTEA', async () => {
     const mockMp4 = Buffer.from('0123456789ABCDEF');
-    jest.spyOn(pool, 'query').mockImplementation(async (sql) => {
-      if (typeof sql === 'string' && sql.includes('FROM document_blobs')) {
-        return {
-          rowCount: 1,
-          rows: [{ data: mockMp4, mime_type: 'video/mp4', file_size: mockMp4.length }],
-        };
-      }
-      if (typeof sql === 'string' && sql.includes('FROM documents')) {
-        return {
-          rowCount: 1,
-          rows: [{
-            id: 'doc-stream-1',
-            user_id: mockUserId,
-            original_filename: 'lecture.mp4',
-            storage_path: 'nonexistent/range-test.mp4',
-            file_size: mockMp4.length,
-            mime_type: 'video/mp4',
-            file_extension: '.mp4',
-            checksum_sha256: 'abc123',
-          }],
-        };
-      }
-      return { rowCount: 0, rows: [] };
-    });
+    const relPath = 'test-stream/range-test.mp4';
+    await storageAdapter.saveFile(relPath, mockMp4);
 
-    const res = await request(authApp)
-      .get('/api/documents/doc-stream-1/stream')
-      .set('Range', 'bytes=4-9');
+    try {
+      jest.spyOn(pool, 'query').mockImplementation(async (sql) => {
+        if (typeof sql === 'string' && sql.includes('FROM documents')) {
+          return {
+            rowCount: 1,
+            rows: [{
+              id: 'doc-stream-1',
+              user_id: mockUserId,
+              original_filename: 'lecture.mp4',
+              storage_path: relPath,
+              file_size: mockMp4.length,
+              mime_type: 'video/mp4',
+              file_extension: '.mp4',
+              media_type: 'video',
+              checksum_sha256: 'abc123',
+            }],
+          };
+        }
+        return { rowCount: 0, rows: [] };
+      });
 
-    expect(res.status).toBe(206);
-    expect(res.headers['accept-ranges']).toBe('bytes');
-    expect(res.headers['content-range']).toBe('bytes 4-9/16');
-    expect(res.headers['content-length']).toBe('6');
+      const res = await request(authApp)
+        .get('/api/documents/doc-stream-1/stream')
+        .set('Range', 'bytes=4-9');
+
+      expect(res.status).toBe(206);
+      expect(res.headers['accept-ranges']).toBe('bytes');
+      expect(res.headers['content-range']).toBe('bytes 4-9/16');
+      expect(res.headers['content-length']).toBe('6');
+    } finally {
+      await storageAdapter.deleteFile(relPath);
+    }
+
+    const missingRes = await request(authApp).get('/api/documents/doc-stream-1/stream');
+    expect(missingRes.status).toBe(404);
+    expect(missingRes.body.error.message).toContain('原檔已於伺服器部署時釋放');
   });
 });

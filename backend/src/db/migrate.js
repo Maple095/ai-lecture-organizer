@@ -246,13 +246,7 @@ ALTER TABLE "notebook_pages" ADD COLUMN IF NOT EXISTS "background_image_url" tex
 ALTER TABLE "documents" ADD COLUMN IF NOT EXISTS "is_notebook_asset" boolean DEFAULT false;
 ALTER TABLE "documents" ADD COLUMN IF NOT EXISTS "storage_key" text;
 
-CREATE TABLE IF NOT EXISTS "document_blobs" (
-  "document_id" uuid PRIMARY KEY REFERENCES "documents"("id") ON DELETE CASCADE,
-  "mime_type" text,
-  "file_size" bigint,
-  "data" bytea NOT NULL,
-  "created_at" timestamptz NOT NULL DEFAULT now()
-);
+DROP TABLE IF EXISTS "document_blobs";
 
 -- 考前大抄 (A4 考前急救單) 資料表
 CREATE TABLE IF NOT EXISTS "cheat_sheets" (

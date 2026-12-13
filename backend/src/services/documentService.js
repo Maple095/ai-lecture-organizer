@@ -5,8 +5,6 @@ import { query } from '../db/index.js';
 import { storageAdapter } from '../storage/index.js';
 import { isS3Configured, putS3Object, deleteS3Object } from '../storage/s3Client.js';
 
-const MAX_DB_BLOB_BYTES = 100 * 1024 * 1024; // 100MB PostgreSQL 備援上限
-
 export const MEDIA_EXTENSIONS = {
   '.mp4': 'video/mp4',
   '.webm': 'video/webm',
@@ -207,10 +205,9 @@ export async function uploadDocument({ userId, file, courseId = null, tags = [],
   const fileStorageName = `${uuidv4()}${ext}`;
   const relativePath = path.posix.join('users', userId, docId, fileStorageName);
 
-  // 3. 持久化寫入儲存層：若有磁碟暫存路徑 (file.path) 則串流寫入避免大檔佔滿 RAM
+  // 3. 持久化寫入儲存層：僅存於磁碟（或若設定 S3_BUCKET 則上傳雲端），嚴禁將大檔寫入 PostgreSQL document_blobs
   let saveResult;
   let dbFileData = null;
-  let blobBuffer = null;
   let storageKey = null;
 
   if (file.path) {
@@ -218,11 +215,8 @@ export async function uploadDocument({ userId, file, courseId = null, tags = [],
     if (isS3Configured()) {
       await putS3Object({ key: relativePath, filePath: file.path, contentType: mimeType });
       storageKey = relativePath;
-    } else if (saveResult.size <= MAX_DB_BLOB_BYTES) {
-      blobBuffer = await fs.promises.readFile(file.path);
-      if (!isMedia && saveResult.size <= MAX_FILE_SIZE_BYTES) {
-        dbFileData = blobBuffer;
-      }
+    } else if (!isMedia && saveResult.size <= MAX_FILE_SIZE_BYTES) {
+      dbFileData = await fs.promises.readFile(file.path);
     }
   } else {
     const fileBuffer = Buffer.isBuffer(file.buffer) ? file.buffer : Buffer.from(file.buffer);
@@ -230,18 +224,15 @@ export async function uploadDocument({ userId, file, courseId = null, tags = [],
     if (isS3Configured()) {
       await putS3Object({ key: relativePath, buffer: fileBuffer, contentType: mimeType });
       storageKey = relativePath;
-    } else if (saveResult.size <= MAX_DB_BLOB_BYTES) {
-      blobBuffer = fileBuffer;
-      if (!isMedia || saveResult.size <= MAX_FILE_SIZE_BYTES) {
-        dbFileData = fileBuffer;
-      }
+    } else if (!isMedia && saveResult.size <= MAX_FILE_SIZE_BYTES) {
+      dbFileData = fileBuffer;
     }
   }
 
   const initialStatus = isNotebookAsset ? 'completed' : 'pending';
   const initialProgress = isNotebookAsset ? 100 : 0;
 
-  // 4. 寫入 documents 資料表與 document_blobs（<= 100MB 影音與 PDF 皆於 PG 備援）
+  // 4. 寫入 documents 資料表
   const insertSql = `
     INSERT INTO documents (
       id, user_id, course_id, original_filename, storage_path, storage_key, file_size,
@@ -272,20 +263,6 @@ export async function uploadDocument({ userId, file, courseId = null, tags = [],
       resolvedDocCategory,
       Boolean(isNotebookAsset),
     ]);
-
-    if (blobBuffer && !storageKey) {
-      try {
-        await query(
-          `INSERT INTO document_blobs (document_id, mime_type, file_size, data)
-           VALUES ($1, $2, $3, $4)
-           ON CONFLICT (document_id) DO UPDATE
-           SET mime_type = EXCLUDED.mime_type, file_size = EXCLUDED.file_size, data = EXCLUDED.data;`,
-          [docId, mimeType, saveResult.size, blobBuffer]
-        );
-      } catch (blobErr) {
-        console.warn('[Upload] document_blobs insert skipped/failed:', blobErr.message);
-      }
-    }
 
     return res.rows[0];
   } catch (err) {
@@ -545,26 +522,6 @@ export async function deleteDocument({ id, userId }) {
  * @returns {Promise<{ fileData: Buffer|null, mimeType: string|null, fileSize: number|null }>}
  */
 export async function getDocumentBinary({ id, userId }) {
-  try {
-    const blobRes = await query(
-      `SELECT db.data, db.mime_type, db.file_size
-       FROM document_blobs db
-       INNER JOIN documents d ON d.id = db.document_id
-       WHERE db.document_id = $1 AND d.user_id = $2;`,
-      [id, userId]
-    );
-    if (blobRes.rowCount > 0 && blobRes.rows[0].data) {
-      const bRow = blobRes.rows[0];
-      return {
-        fileData: Buffer.isBuffer(bRow.data) ? bRow.data : Buffer.from(bRow.data),
-        mimeType: bRow.mime_type || null,
-        fileSize: bRow.file_size ?? null,
-      };
-    }
-  } catch {
-    // fallback to documents.file_data
-  }
-
   const sql = `
     SELECT file_data, mime_type, file_size
     FROM documents
@@ -600,7 +557,6 @@ export async function rebindDocumentFile({ id, userId, file }) {
   const relativePath = doc.storage_path || path.posix.join('users', userId, id, `${uuidv4()}${ext}`);
 
   let saveResult;
-  let blobBuffer = null;
   let storageKey = doc.storage_key || null;
 
   if (file.path) {
@@ -608,8 +564,6 @@ export async function rebindDocumentFile({ id, userId, file }) {
     if (isS3Configured()) {
       await putS3Object({ key: relativePath, filePath: file.path, contentType: mimeType });
       storageKey = relativePath;
-    } else if (saveResult.size <= MAX_DB_BLOB_BYTES) {
-      blobBuffer = await fs.promises.readFile(file.path);
     }
   } else {
     const fileBuffer = Buffer.isBuffer(file.buffer) ? file.buffer : Buffer.from(file.buffer);
@@ -617,8 +571,6 @@ export async function rebindDocumentFile({ id, userId, file }) {
     if (isS3Configured()) {
       await putS3Object({ key: relativePath, buffer: fileBuffer, contentType: mimeType });
       storageKey = relativePath;
-    } else if (saveResult.size <= MAX_DB_BLOB_BYTES) {
-      blobBuffer = fileBuffer;
     }
   }
 
@@ -635,20 +587,6 @@ export async function rebindDocumentFile({ id, userId, file }) {
                mime_type, file_extension, checksum_sha256, status, updated_at;`,
     [saveResult.storagePath, storageKey, saveResult.size, mimeType, saveResult.checksum, id, userId]
   );
-
-  if (blobBuffer && !storageKey) {
-    try {
-      await query(
-        `INSERT INTO document_blobs (document_id, mime_type, file_size, data)
-         VALUES ($1, $2, $3, $4)
-         ON CONFLICT (document_id) DO UPDATE
-         SET mime_type = EXCLUDED.mime_type, file_size = EXCLUDED.file_size, data = EXCLUDED.data;`,
-        [id, mimeType, saveResult.size, blobBuffer]
-      );
-    } catch (blobErr) {
-      console.warn('[Rebind] document_blobs upsert failed:', blobErr.message);
-    }
-  }
 
   return updateRes.rows[0];
 }

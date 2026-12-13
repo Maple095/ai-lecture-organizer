@@ -63,7 +63,7 @@ function handleSingleUpload(req, res, next) {
  * 2. 若已設 S3/R2 且有 storage_key -> 從雲端拉取並快取至本機磁碟
  * 3. 否則查詢 PostgreSQL document_blobs / file_data -> 還原至本機磁碟快取
  */
-async function resolveFileForResponse(doc, userId) {
+async function resolveFileForResponse(doc, userId, { skipDbBinary = false } = {}) {
   let safePath = null;
   try {
     safePath = storageAdapter.resolveSafePath(doc.storage_path);
@@ -86,7 +86,7 @@ async function resolveFileForResponse(doc, userId) {
     const stream = storageAdapter.getFileStream(doc.storage_path);
     return { filePath: null, stream, buffer: null, mimeType: doc.mime_type, fileSize: doc.file_size };
   } catch {
-    // 1. 嘗試從 S3 / Cloudflare R2 還原
+    // 1. 嘗試從 S3 / Cloudflare R2 還原（若有設定 S3_BUCKET）
     if (doc.storage_key && isS3Configured()) {
       try {
         const s3Buffer = await getS3ObjectBuffer({ key: doc.storage_key });
@@ -105,14 +105,21 @@ async function resolveFileForResponse(doc, userId) {
       }
     }
 
-    // 2. 嘗試從 PostgreSQL document_blobs / file_data 還原並寫回本機磁碟快取
+    // 2. 串流端點／影音檔不再查詢 PostgreSQL 二進位欄位，避免資料庫 OOM
+    const isMediaDoc = doc.media_type === 'video' || doc.media_type === 'audio'
+      || /\.(mp4|webm|mp3|m4a)$/i.test(doc.file_extension || doc.original_filename || '');
+    if (skipDbBinary || isMediaDoc) {
+      const err = new Error('原檔已於伺服器部署時釋放，請點擊重新上傳');
+      err.code = 'FILE_EXPIRED';
+      err.status = 404;
+      throw err;
+    }
+
+    // 3. 一般舊文件回退查詢 documents.file_data
     const bin = await getDocumentBinary({ id: doc.id, userId });
     if (bin.fileData) {
-      if (doc.storage_path && process.env.NODE_ENV !== 'test') {
-        await storageAdapter.saveFile(doc.storage_path, bin.fileData).catch(() => null);
-      }
       return {
-        filePath: safePath && fs.existsSync(safePath) ? safePath : null,
+        filePath: null,
         stream: null,
         buffer: bin.fileData,
         mimeType: bin.mimeType || doc.mime_type,
@@ -311,11 +318,7 @@ router.post('/:id/reparse', async (req, res, next) => {
     let hasBinary = Boolean(doc?.hasBinary || doc?.has_binary || doc?.storage_key);
     if (!hasDiskFile && !hasBinary) {
       const binRes = await query(
-        `SELECT (
-           file_data IS NOT NULL
-           OR storage_key IS NOT NULL
-           OR EXISTS(SELECT 1 FROM document_blobs db WHERE db.document_id = documents.id)
-         ) AS has_binary
+        `SELECT (file_data IS NOT NULL OR storage_key IS NOT NULL) AS has_binary
          FROM documents WHERE id = $1 AND user_id = $2;`,
         [doc.id, req.user.id]
       );
@@ -626,7 +629,8 @@ async function handlePreviewOrStream(req, res, next) {
       return res.send(html);
     }
 
-    const resolved = await resolveFileForResponse(doc, req.user.id);
+    const isStreamRoute = req.path.endsWith('/stream') || req.path.endsWith('/file');
+    const resolved = await resolveFileForResponse(doc, req.user.id, { skipDbBinary: isStreamRoute });
     return sendResolvedWithRange(req, res, { doc, resolved, disposition: 'inline' });
   } catch (err) {
     if (err.status) {
