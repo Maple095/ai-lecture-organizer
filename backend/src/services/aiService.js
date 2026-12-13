@@ -3,6 +3,8 @@ import { query } from '../db/index.js';
 import { config } from '../config/index.js';
 import { searchService } from './searchService.js';
 import { aiProvider, AiProviderAdapter, resolveChatCompletionUrl } from '../ai/providerAdapter.js';
+import { isSafeExternalUrl } from '../utils/urlSafety.js';
+import { hybridSearchChunks } from './embeddingService.js';
 
 const DEFAULT_RETRY_DELAYS_MS = [1500, 3000];
 
@@ -139,16 +141,28 @@ export async function expandSearchQuery(provider, question, timeoutMs = 3000) {
 
 /**
  * 動態決定 AI Provider 實例：
- * 1. 前端傳入自訂 apiKey 時優先採用
+ * 1. 前端傳入自訂 apiKey 時優先採用，且自訂 baseUrl 必須通過 SSRF 安全檢查
  * 2. 否則回退伺服器預設環境變數 (DEFAULT_AI_* -> OPENAI_* -> config.ai)
+ *    ★ 使用伺服器金鑰時一律使用伺服器設定的 baseUrl，絕不採用前端傳入的 baseUrl，
+ *      避免伺服器金鑰被送到攻擊者指定的網址。
  */
 export function resolveAiProvider({ apiKey = null, baseUrl = null, model = null } = {}) {
   const customKey = typeof apiKey === 'string' ? apiKey.trim() : '';
+  const customBaseUrl = typeof baseUrl === 'string' ? baseUrl.trim() : '';
+  const customModel = (typeof model === 'string' && model.trim()) || '';
+
+  if (customBaseUrl && !isSafeExternalUrl(customBaseUrl)) {
+    const err = new Error('不允許的 AI API 端點：僅支援 https 的公開網址');
+    err.code = 'INVALID_AI_BASE_URL';
+    err.status = 400;
+    throw err;
+  }
+
   if (customKey) {
     return new AiProviderAdapter({
       apiKey: customKey,
-      baseUrl: (typeof baseUrl === 'string' && baseUrl.trim()) || process.env.DEFAULT_AI_BASE_URL || process.env.OPENAI_BASE_URL || config.ai.baseUrl,
-      model: (typeof model === 'string' && model.trim()) || process.env.DEFAULT_AI_MODEL || process.env.OPENAI_MODEL || config.ai.model,
+      baseUrl: customBaseUrl || process.env.DEFAULT_AI_BASE_URL || process.env.OPENAI_BASE_URL || config.ai.baseUrl,
+      model: customModel || process.env.DEFAULT_AI_MODEL || process.env.OPENAI_MODEL || config.ai.model,
     });
   }
 
@@ -159,8 +173,8 @@ export function resolveAiProvider({ apiKey = null, baseUrl = null, model = null 
   if (envApiKey) {
     return new AiProviderAdapter({
       apiKey: envApiKey,
-      baseUrl: (typeof baseUrl === 'string' && baseUrl.trim()) || envBaseUrl,
-      model: (typeof model === 'string' && model.trim()) || envModel,
+      baseUrl: envBaseUrl,
+      model: customModel || envModel,
     });
   }
 
@@ -207,15 +221,22 @@ export async function retrieveRagContext({
   const searchQueryStr = await expandSearchQuery(activeProvider, question);
 
   // 1. 檢索相關講義 Chunks (支援單一/多講義或單一課程範圍，嚴格多租戶隔離)
-  let chunks = await searchService.searchChunks({
+  //    有啟用語意搜尋時用混合搜尋（全文 + pgvector），否則只用全文檢索
+  const scope = {
     userId,
-    queryStr: searchQueryStr,
-    mode: 'or',
     courseId: courseId || null,
     documentId: documentId || null,
     documentIds: Array.isArray(documentIds) ? documentIds : null,
     limit: 8,
-  });
+  };
+  let { items: chunks } = await hybridSearchChunks(
+    { ...scope, queryStr: searchQueryStr, mode: 'or' },
+    {
+      keywordSearch: (p) => searchService.searchChunks(p),
+      // 語意向量用原始問題（擴充後的關鍵字串對向量搜尋沒有幫助）
+      semanticQuery: question,
+    }
+  );
 
   // 2. 退回機制 (Broad-Query Fallback)：若全文檢索回傳 0 筆，改依 chunk_index 由小到大撈取前 8 個已解析段落
   if (chunks.length === 0) {
@@ -479,7 +500,7 @@ async function resolveStudyChunks({ userId, documentId = null, documentIds = nul
   return chunks;
 }
 
-function formatCitationsFromChunks(chunks) {
+export function formatCitationsFromChunks(chunks) {
   return chunks.map((c, idx) => ({
     citationIndex: idx + 1,
     chunkId: c.id,
@@ -489,6 +510,8 @@ function formatCitationsFromChunks(chunks) {
     pageNumber: c.page_number ?? c.source_location?.pageNumber ?? c.source_location?.slideNumber ?? null,
     sourceLocation: c.source_location,
     snippet: c.content.slice(0, 220),
+    // 完整段落（上限 2000 字），讓前端可以找出 AI 實際引用的句子並精確標亮
+    content: c.content.slice(0, 2000),
   }));
 }
 
@@ -838,4 +861,186 @@ export async function generateFlashcards({
     citations,
     model: aiResult.model,
   };
+}
+
+/* -------------------------------------------------------------------------- */
+/* 一鍵生成心智圖與重點表格                                                    */
+/* -------------------------------------------------------------------------- */
+
+const MAP_MAX_DEPTH = 4;
+const MAP_MAX_CHILDREN = 8;
+
+function cleanLabel(value, max = 60) {
+  return String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+}
+
+function normalizeSourceRefs(value, citationCount) {
+  const list = Array.isArray(value) ? value : value === undefined || value === null ? [] : [value];
+  return Array.from(new Set(
+    list
+      .map((v) => parseInt(String(v).replace(/[^0-9]/g, ''), 10))
+      .filter((n) => Number.isInteger(n) && n >= 1 && n <= citationCount)
+  ));
+}
+
+function normalizeMindmapNode(node, depth, citationCount, counter) {
+  if (!node || typeof node !== 'object') return null;
+  const label = cleanLabel(node.label || node.name || node.title || node.text);
+  if (!label) return null;
+  counter.n += 1;
+  const id = `n${counter.n}`;
+  const children = depth < MAP_MAX_DEPTH && Array.isArray(node.children)
+    ? node.children
+      .slice(0, MAP_MAX_CHILDREN)
+      .map((child) => normalizeMindmapNode(child, depth + 1, citationCount, counter))
+      .filter(Boolean)
+    : [];
+  return {
+    id,
+    label,
+    note: cleanLabel(node.note || node.detail || node.description || '', 120) || null,
+    sources: normalizeSourceRefs(node.sources ?? node.source, citationCount),
+    children,
+  };
+}
+
+/**
+ * 解析 AI 回傳的心智圖＋表格 JSON，並做長度、深度與來源編號的防呆
+ */
+export function parseStudyMapJson(rawText, citationCount = 0) {
+  if (!rawText || typeof rawText !== 'string') {
+    throw new Error('AI_STUDY_MAP_PARSE_ERROR: 回應內容為空');
+  }
+  let cleaned = rawText.trim().replace(/^```json\s*/i, '').replace(/^```\s*/i, '').replace(/\s*```$/i, '').trim();
+  const start = cleaned.indexOf('{');
+  const end = cleaned.lastIndexOf('}');
+  if (start !== -1 && end > start) cleaned = cleaned.slice(start, end + 1);
+
+  let parsed;
+  try {
+    parsed = JSON.parse(cleaned);
+  } catch (e) {
+    throw new Error(`AI_STUDY_MAP_PARSE_ERROR: 無法解析心智圖 JSON (${e.message})`);
+  }
+
+  const counter = { n: 0 };
+  const root = normalizeMindmapNode(parsed.mindmap || parsed.root, 1, citationCount, counter);
+  if (!root || root.children.length === 0) {
+    throw new Error('AI_STUDY_MAP_PARSE_ERROR: 心智圖缺少內容');
+  }
+
+  const tables = (Array.isArray(parsed.tables) ? parsed.tables : [])
+    .slice(0, 4)
+    .map((t) => {
+      const columns = (Array.isArray(t?.columns) ? t.columns : []).slice(0, 6).map((c) => cleanLabel(c, 40)).filter(Boolean);
+      if (columns.length < 2) return null;
+      const rows = (Array.isArray(t.rows) ? t.rows : [])
+        .slice(0, 15)
+        .filter(Array.isArray)
+        .map((r) => columns.map((_, i) => cleanLabel(r[i] ?? '', 200)));
+      if (rows.length === 0) return null;
+      return {
+        title: cleanLabel(t.title || '重點整理表', 60),
+        columns,
+        rows,
+        sources: normalizeSourceRefs(t.sources, citationCount),
+      };
+    })
+    .filter(Boolean);
+
+  return { title: cleanLabel(parsed.title || root.label, 80), mindmap: root, tables };
+}
+
+/** 把心智圖與表格轉成 Markdown（存成學習筆記、匯出用） */
+export function studyMapToMarkdown({ title, mindmap, tables }) {
+  const lines = [`# ${title}`, '', '## 心智圖大綱', ''];
+  const walk = (node, depth) => {
+    const refs = node.sources?.length ? ` ${node.sources.map((s) => `[來源 ${s}]`).join(' ')}` : '';
+    lines.push(`${'  '.repeat(depth)}- **${node.label}**${node.note ? `：${node.note}` : ''}${refs}`);
+    node.children.forEach((c) => walk(c, depth + 1));
+  };
+  walk(mindmap, 0);
+  const esc = (v) => String(v).replace(/\|/g, '\\|');
+  for (const t of tables) {
+    lines.push('', `## ${t.title}`, '');
+    lines.push(`| ${t.columns.map(esc).join(' | ')} |`);
+    lines.push(`| ${t.columns.map(() => '---').join(' | ')} |`);
+    t.rows.forEach((r) => lines.push(`| ${r.map(esc).join(' | ')} |`));
+    if (t.sources.length) lines.push('', t.sources.map((s) => `[來源 ${s}]`).join(' '));
+  }
+  return lines.join('\n');
+}
+
+/**
+ * 一鍵生成心智圖與重點表格
+ */
+export async function generateStudyMap({
+  userId,
+  courseId = null,
+  documentId = null,
+  documentIds = null,
+  topic = '',
+  saveAsNote = false,
+  apiKey = null,
+  baseUrl = null,
+  model = null,
+}) {
+  const chunks = await resolveStudyChunks({ userId, documentId, documentIds, courseId, topic, limit: 12 });
+  if (chunks.length === 0) {
+    const err = new Error('目前選定的範圍內尚無已解析的講義內容，請先上傳並等待解析完成');
+    err.code = 'NO_CHUNKS_FOUND';
+    err.status = 404;
+    throw err;
+  }
+
+  const citations = formatCitationsFromChunks(chunks);
+  const contextText = chunks.map((c, idx) => {
+    const pageNum = c.page_number ?? c.source_location?.pageNumber ?? c.source_location?.slideNumber ?? null;
+    return `[來源 ${idx + 1}] ${c.original_filename}${pageNum ? ` (第 ${pageNum} 頁)` : ''}\n${c.content}`;
+  }).join('\n\n');
+
+  const provider = resolveAiProvider({ apiKey, baseUrl, model });
+  const systemPrompt = `你是大學課程的讀書助教，要把講義整理成「心智圖」和「重點表格」幫助學生複習。
+請「只根據」提供的講義片段，輸出一個 JSON 物件（不要任何其他文字），格式：
+{
+  "title": "整份整理的標題",
+  "mindmap": {
+    "label": "中心主題",
+    "children": [
+      { "label": "主要分支（2~8 字）", "note": "一句話說明（可省略）", "sources": [1], "children": [ ... ] }
+    ]
+  },
+  "tables": [
+    { "title": "表格標題", "columns": ["欄位1", "欄位2", "欄位3"], "rows": [["...", "...", "..."]], "sources": [1, 2] }
+  ]
+}
+規則：
+1. 心智圖 3~4 層，第一層 3~7 個分支，每個分支 2~5 個子節點；label 要短（不超過 12 個字），細節放 note。
+2. sources 填對應的 [來源 N] 編號（數字陣列），讓學生能點回原文。
+3. 表格 1~3 個，適合用比較表（例如 A vs B 的差異）、名詞定義表或流程步驟表；每表 2~5 欄、3~10 列。
+4. 一律使用繁體中文，不可編造講義沒有的內容。`;
+  const userPrompt = `${topic && topic.trim() ? `【指定主題】：${topic.trim()}\n\n` : ''}【講義內容】：\n${contextText}`;
+
+  const aiResult = await callCompletionWithRetry(provider, {
+    messages: [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userPrompt },
+    ],
+    temperature: 0.2,
+    maxTokens: 2400,
+  });
+
+  const map = parseStudyMapJson(aiResult.content, citations.length);
+  let note = null;
+  if (saveAsNote) {
+    const res = await query(
+      `INSERT INTO notes (user_id, course_id, document_id, title, content, sources_json)
+       VALUES ($1, $2, $3, $4, $5, $6::jsonb)
+       RETURNING id, title, created_at;`,
+      [userId, courseId || null, documentId || null, `${map.title} - 心智圖與表格`.slice(0, 255), studyMapToMarkdown(map), JSON.stringify(citations)]
+    );
+    note = res.rows[0] || null;
+  }
+
+  return { ...map, citations, note, model: aiResult.model };
 }

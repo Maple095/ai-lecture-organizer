@@ -115,7 +115,7 @@ export function preprocessMarkdownMath(content) {
     .join('');
 }
 
-function transformChildrenWithCitations(children, handleCitationPress, sources, printMode = false) {
+function transformChildrenWithCitations(children, handleCitationPress, sources, printMode = false, occurrence = null) {
   if (typeof children === 'string') {
     const parts = children.split(/(\[(?:來源\s*)?\d+\])/g);
     if (parts.length === 1) return children;
@@ -133,6 +133,12 @@ function transformChildrenWithCitations(children, handleCitationPress, sources, 
       const matchedSource = Array.isArray(sources)
         ? (sources.find((s) => Number(s.citationIndex) === num) || sources[num - 1] || null)
         : null;
+      // 同一段落裡同一個來源可能出現多次，記下這是第幾次，才能找出被點的是哪一句
+      let nth = 0;
+      if (occurrence) {
+        nth = occurrence[num] || 0;
+        occurrence[num] = nth + 1;
+      }
       return (
         <button
           key={`cite-${num}-${idx}`}
@@ -140,7 +146,7 @@ function transformChildrenWithCitations(children, handleCitationPress, sources, 
           onClick={(e) => {
             e.preventDefault();
             e.stopPropagation();
-            handleCitationPress(num, matchedSource);
+            handleCitationPress(num, matchedSource, nth);
           }}
           className="inline-flex items-center px-2 py-0.5 mx-0.5 rounded-full text-xs font-medium bg-indigo-500/20 text-indigo-300 border border-indigo-400/40 hover:bg-indigo-500/40 hover:text-white cursor-pointer transition select-none"
           style={{
@@ -170,7 +176,7 @@ function transformChildrenWithCitations(children, handleCitationPress, sources, 
   if (Array.isArray(children)) {
     return children.map((child, idx) => (
       <React.Fragment key={idx}>
-        {transformChildrenWithCitations(child, handleCitationPress, sources, printMode)}
+        {transformChildrenWithCitations(child, handleCitationPress, sources, printMode, occurrence)}
       </React.Fragment>
     ));
   }
@@ -183,12 +189,21 @@ function transformChildrenWithCitations(children, handleCitationPress, sources, 
     if (children.props && children.props.children !== undefined) {
       return React.cloneElement(children, {
         ...children.props,
-        children: transformChildrenWithCitations(children.props.children, handleCitationPress, sources, printMode),
+        children: transformChildrenWithCitations(children.props.children, handleCitationPress, sources, printMode, occurrence),
       });
     }
   }
 
   return children;
+}
+
+/** 取出 React children 的純文字（包含尚未轉換的 [來源 N] 標記） */
+function flattenText(children) {
+  if (children === null || children === undefined || typeof children === 'boolean') return '';
+  if (typeof children === 'string' || typeof children === 'number') return String(children);
+  if (Array.isArray(children)) return children.map(flattenText).join('');
+  if (React.isValidElement(children)) return flattenText(children.props?.children);
+  return '';
 }
 
 export default function MarkdownRenderer({
@@ -203,18 +218,30 @@ export default function MarkdownRenderer({
 
   const processed = preprocessMarkdownMath(content);
 
-  function handleCitationPress(num, matchedSource = null) {
+  function handleCitationPress(num, matchedSource = null, contextText = '', nth = 0) {
     const resolved = matchedSource || (Array.isArray(sources)
       ? (sources.find((s) => Number(s.citationIndex) === num) || sources[num - 1] || null)
       : null);
     if (onCitationClick) {
-      onCitationClick(num, sources, resolved);
+      // contextText：引用標記所在段落的文字，供預覽面板找出 AI 實際引用的那一句
+      onCitationClick(num, sources, resolved, contextText, nth);
     }
   }
 
-  const wrapWithCitations = (Tag) => ({ children, node: _node, ...props }) => (
-    <Tag {...props}>{transformChildrenWithCitations(children, handleCitationPress, sources, printMode)}</Tag>
-  );
+  const wrapWithCitations = (Tag) => ({ children, node: _node, ...props }) => {
+    const contextText = flattenText(children);
+    return (
+      <Tag {...props}>
+        {transformChildrenWithCitations(
+          children,
+          (num, matched, nth) => handleCitationPress(num, matched, contextText, nth),
+          sources,
+          printMode,
+          {}
+        )}
+      </Tag>
+    );
+  };
 
   const Wrapper = inline ? 'span' : 'div';
   const ParagraphTag = inline ? 'span' : 'p';

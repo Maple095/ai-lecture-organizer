@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { apiFetch } from '../utils/api';
+import ShareCourseModal from './ShareCourseModal';
 
 const PRESET_COLORS = [
   '#2563eb',
@@ -23,6 +24,7 @@ export default function CourseSidebar({
   const [color, setColor] = useState('#2563eb');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const [sharingCourse, setSharingCourse] = useState(null);
 
   function openCreateForm() {
     setEditingCourse(null);
@@ -261,6 +263,22 @@ export default function CourseSidebar({
             <div style={{ display: 'inline-flex', gap: '0.2rem', marginLeft: '0.25rem' }}>
               <button
                 type="button"
+                onClick={(e) => { e.stopPropagation(); setSharingCourse(course); }}
+                title="分享課程（唯讀連結）"
+                aria-label={`分享課程 ${course.name}`}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  fontSize: '0.75rem',
+                  cursor: 'pointer',
+                  padding: '0.1rem 0.25rem',
+                  color: 'var(--text-muted)',
+                }}
+              >
+                🔗
+              </button>
+              <button
+                type="button"
                 onClick={(e) => openEditForm(course, e)}
                 title="編輯課程"
                 style={{
@@ -293,6 +311,9 @@ export default function CourseSidebar({
           </div>
         ))}
       </div>
+      {sharingCourse && (
+        <ShareCourseModal course={sharingCourse} onClose={() => setSharingCourse(null)} />
+      )}
     </div>
   );
 }

@@ -8,7 +8,9 @@
     "start": "node src/index.js",
     "dev": "nodemon src/index.js",
     "db:migrate": "node src/db/migrate.js",
-    "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js --runInBand --forceExit"
+    "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js --runInBand --forceExit",
+    "worker": "node src/worker.js",
+    "seed:demo": "node src/scripts/seedDemo.js"
   },
   "keywords": [
     "lecture-organizer",
@@ -20,6 +22,8 @@
   "author": "",
   "license": "ISC",
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1189.0",
+    "@aws-sdk/s3-request-presigner": "^3.1189.0",
     "adm-zip": "^0.6.1",
     "bcryptjs": "^2.4.3",
     "connect-pg-simple": "^9.0.1",
@@ -27,6 +31,7 @@
     "csv-parse": "^7.0.3",
     "dotenv": "^16.4.5",
     "express": "^4.21.1",
+    "express-rate-limit": "^7.5.1",
     "express-session": "^1.18.1",
     "ffmpeg-static": "^5.3.0",
     "fluent-ffmpeg": "^2.1.3",

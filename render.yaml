@@ -1,0 +1,101 @@
+# Render Blueprint（Infrastructure as Code）
+# 在 Render Dashboard → New → Blueprint 選這個 repo，就能一鍵建立整套雲端環境：
+#   1. PostgreSQL 資料庫
+#   2. Web 服務（Express API + Vite 前端，內建背景 Worker 處理 OCR／影片轉錄）
+#   3. （選用）獨立的 Background Worker，需付費方案，見檔案最下方
+# 標示 sync: false 的變數不會寫進 repo，建立時 Render 會要求你在 Dashboard 填入。
+
+databases:
+  - name: lecture-db
+    plan: free
+    region: singapore
+    databaseName: lecture_db
+    user: lecture
+
+services:
+  - type: web
+    name: ai-lecture-organizer
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: cd frontend && npm ci --include=dev && npm run build && cd ../backend && npm ci --omit=dev
+    startCommand: cd backend && npm start
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "20"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: lecture-db
+          property: connectionString
+      # 簽章密鑰：由 Render 自動產生隨機值（長度超過 32 字元），沒設定伺服器會拒絕啟動
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: JOB_ENCRYPTION_KEY
+        generateValue: true
+      # 忘記密碼寄信（Resend）
+      - key: RESEND_API_KEY
+        sync: false
+      - key: MAIL_FROM
+        sync: false
+      # 只允許自己的網域呼叫 API（逗號分隔）；前後端同網域時可留空
+      - key: CORS_ORIGINS
+        sync: false
+      # 伺服器預設 AI 金鑰（選用）
+      - key: DEFAULT_AI_API_KEY
+        sync: false
+      # 物件儲存：設成 s3 並填入下列 S3_* 變數即改用 Cloudflare R2 / AWS S3；不填則用本機磁碟 + PostgreSQL 備援
+      - key: STORAGE_DRIVER
+        value: local
+      - key: S3_BUCKET
+        sync: false
+      - key: S3_ENDPOINT
+        sync: false
+      - key: S3_ACCESS_KEY_ID
+        sync: false
+      - key: S3_SECRET_ACCESS_KEY
+        sync: false
+      - key: S3_REGION
+        value: auto
+      # 語意搜尋（pgvector）：Embeddings API 金鑰，未設定則沿用 DEFAULT_AI_API_KEY
+      - key: EMBEDDING_API_KEY
+        sync: false
+      # 使用量配額：伺服器 AI 金鑰每人每日次數、每人講義容量（MB），0 代表不限
+      - key: AI_DAILY_QUOTA
+        value: "50"
+      - key: STORAGE_QUOTA_MB
+        value: "500"
+      # 免費方案只有一個 Web 服務，由它順便處理背景佇列；啟用下方獨立 Worker 後改成 "false"
+      - key: RUN_WORKER_IN_PROCESS
+        value: "true"
+
+  # ── 選用：獨立 Background Worker（Render 的 Worker 沒有免費方案）──
+  # 取消註解後，記得把上面的 RUN_WORKER_IN_PROCESS 改成 "false"，
+  # 並在此補上與 Web 服務相同的 STORAGE_DRIVER / S3_* / DEFAULT_AI_API_KEY 設定。
+  # - type: worker
+  #   name: ai-lecture-worker
+  #   runtime: node
+  #   plan: starter
+  #   region: singapore
+  #   buildCommand: cd backend && npm ci --omit=dev
+  #   startCommand: cd backend && npm run worker
+  #   envVars:
+  #     - key: NODE_ENV
+  #       value: production
+  #     - key: DATABASE_URL
+  #       fromDatabase:
+  #         name: lecture-db
+  #         property: connectionString
+  #     - key: SESSION_SECRET
+  #       fromService:
+  #         type: web
+  #         name: ai-lecture-organizer
+  #         envVarKey: SESSION_SECRET
+  #     - key: JOB_ENCRYPTION_KEY
+  #       fromService:
+  #         type: web
+  #         name: ai-lecture-organizer
+  #         envVarKey: JOB_ENCRYPTION_KEY

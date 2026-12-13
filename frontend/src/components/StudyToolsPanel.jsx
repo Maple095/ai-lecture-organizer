@@ -2,11 +2,14 @@ import React, { useState, useEffect, useRef } from 'react';
 import MarkdownRenderer from './MarkdownRenderer';
 import InteractiveQuizCard from './InteractiveQuizCard';
 import InteractiveFlashcard from './InteractiveFlashcard';
+import ReviewPanel from './ReviewPanel';
+import StudyMapPanel from './StudyMapPanel';
 import RightPreviewDrawer from './RightPreviewDrawer';
 import { ImportToNotebookModal } from './NotebookWorkspace';
 import { readStoredAiSettings } from './AiSettingsModal';
 import { apiFetch, safeParseJsonResponse } from '../utils/api';
 import { exportElementToPdfBlob } from '../utils/notePdfGenerator';
+import { extractCitedSentence } from '../utils/citationEvidence';
 
 export default function StudyToolsPanel({ courses = [], onDocumentsChanged, onOpenNotebook }) {
   const [scopeType, setScopeType] = useState('all'); // 'all' | 'course' | 'document'
@@ -30,6 +33,7 @@ export default function StudyToolsPanel({ courses = [], onDocumentsChanged, onOp
   // 5 題隨堂測驗與記憶卡狀態
   const [quizQuestions, setQuizQuestions] = useState([]);
   const [flashcards, setFlashcards] = useState([]);
+  const [studyMap, setStudyMap] = useState(null);
 
   useEffect(() => {
     async function loadInitial() {
@@ -182,13 +186,41 @@ export default function StudyToolsPanel({ courses = [], onDocumentsChanged, onOp
     }
   }
 
+  async function handleGenerateStudyMap() {
+    if (loadingMode) return;
+    setError('');
+    try {
+      setLoadingMode('studymap');
+      const res = await apiFetch('/api/chat/study-map', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(buildRequestPayload()),
+      });
+      const json = await safeParseJsonResponse(res);
+      setStudyMap(json.data);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoadingMode('');
+    }
+  }
+
+  async function reloadSavedNotes() {
+    try {
+      const json = await safeParseJsonResponse(await apiFetch('/api/chat/study-notes'));
+      setSavedNotes(json.data?.items || []);
+    } catch {
+      // ignore
+    }
+  }
+
   const currentScopeLabel = scopeType === 'course'
     ? (courses.find((c) => c.id === selectedCourseId)?.name || '課程練習')
     : scopeType === 'document'
       ? (documents.find((d) => d.id === selectedDocumentId)?.original_filename || '講義練習')
       : '全部講義';
 
-  function handleNoteCitationClick(citationNum, sourcesList, matchedSource) {
+  function handleNoteCitationClick(citationNum, sourcesList, matchedSource, contextText = '', nth = 0) {
     const resolvedSource = matchedSource
       || (Array.isArray(sourcesList)
         ? (sourcesList.find((s) => s.citationIndex === citationNum) || sourcesList[citationNum - 1])
@@ -204,7 +236,9 @@ export default function StudyToolsPanel({ courses = [], onDocumentsChanged, onOp
         filename: resolvedSource.filename || resolvedSource.title || docMeta?.original_filename || '講義原文',
         fileExtension: resolvedSource.fileExtension || docMeta?.file_extension,
         pageNumber: resolvedSource.pageNumber ?? resolvedSource.sourceLocation?.pageNumber ?? null,
-        snippet: resolvedSource.snippet || resolvedSource.content || '',
+        snippet: resolvedSource.content || resolvedSource.snippet || '',
+        answerSentence: contextText ? extractCitedSentence(contextText, citationNum, nth) : '',
+        citationIndex: citationNum,
         sourceLocation: resolvedSource.sourceLocation,
         mimeType: docMeta?.mime_type,
         startSeconds: resolvedSource.sourceLocation?.startSeconds ?? 0,
@@ -347,6 +381,15 @@ export default function StudyToolsPanel({ courses = [], onDocumentsChanged, onOp
             type="button"
             className="primary"
             disabled={Boolean(loadingMode)}
+            onClick={handleGenerateStudyMap}
+            style={{ fontSize: '0.875rem', padding: '0.5rem 1rem' }}
+          >
+            {loadingMode === 'studymap' ? '⏳ 正在整理心智圖與表格...' : '🧠 一鍵生成心智圖與表格'}
+          </button>
+          <button
+            type="button"
+            className="primary"
+            disabled={Boolean(loadingMode)}
             onClick={handleGenerateNotes}
             style={{ fontSize: '0.875rem', padding: '0.5rem 1rem' }}
           >
@@ -422,6 +465,15 @@ export default function StudyToolsPanel({ courses = [], onDocumentsChanged, onOp
         )}
       </div>
 
+      {/* 一鍵生成心智圖與重點表格 */}
+      {studyMap && (
+        <StudyMapPanel
+          data={studyMap}
+          onOpenSource={(citation, claim) => handleNoteCitationClick(citation.citationIndex, studyMap.citations, citation, claim || '')}
+          onSaved={reloadSavedNotes}
+        />
+      )}
+
       {/* 互動式翻面記憶卡 */}
       {flashcards.length > 0 && (
         <InteractiveFlashcard flashcards={flashcards} />
@@ -429,6 +481,9 @@ export default function StudyToolsPanel({ courses = [], onDocumentsChanged, onOp
 
       {/* 互動式 5 題隨堂測驗與錯題本 */}
       <InteractiveQuizCard questions={quizQuestions} scopeLabel={currentScopeLabel} />
+
+      {/* SM-2 間隔複習：記憶卡與錯題依遺忘曲線排程 */}
+      <ReviewPanel />
 
       {/* 學習筆記檢視與歷史清單 */}
       {(activeNote || savedNotes.length > 0) && (
