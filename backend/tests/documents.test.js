@@ -234,7 +234,7 @@ describe('Step 3: Document Management System Tests', () => {
       const mockStream = new Readable();
       mockStream.push('Mock PDF Stream');
       mockStream.push(null);
-      jest.spyOn(storageAdapter, 'getFileStream').mockReturnValue(mockStream);
+      jest.spyOn(storageAdapter, 'openStream').mockResolvedValue({ stream: mockStream, size: 15 });
 
       const res = await request(authApp).get('/api/documents/doc-preview-1/preview');
       expect(res.status).toBe(200);

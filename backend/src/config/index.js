@@ -34,8 +34,34 @@ export const config = {
   storage: {
     driver: process.env.STORAGE_DRIVER || 'local',
     localDir: path.resolve(process.env.LOCAL_STORAGE_DIR || path.join(__dirname, '../../storage')),
+    // STORAGE_DRIVER=s3 時使用（AWS S3、Cloudflare R2、MinIO 皆相容）
+    s3: {
+      bucket: process.env.S3_BUCKET || '',
+      region: process.env.S3_REGION || 'auto',
+      endpoint: process.env.S3_ENDPOINT || '',
+      accessKeyId: process.env.S3_ACCESS_KEY_ID || '',
+      secretAccessKey: process.env.S3_SECRET_ACCESS_KEY || '',
+      forcePathStyle: process.env.S3_FORCE_PATH_STYLE === 'true',
+      prefix: process.env.S3_PREFIX || '',
+      signedUrlTtlSeconds: parseInt(process.env.S3_SIGNED_URL_TTL, 10) || 300,
+    },
   },
   
+  // 背景工作佇列（OCR、影片轉錄）
+  jobs: {
+    // 免費方案只有一個 Web 服務時，由 Web 行程順便處理佇列；另開 Render Background Worker 後設為 false
+    runInProcess: process.env.RUN_WORKER_IN_PROCESS !== 'false',
+    pollIntervalMs: parseInt(process.env.WORKER_POLL_INTERVAL_MS, 10) || 2000,
+    // 工作超過這個時間沒有完成，視為 worker 已當機，交給其他 worker 重跑
+    staleAfterMs: parseInt(process.env.WORKER_STALE_AFTER_MS, 10) || 30 * 60 * 1000,
+    maxAttempts: parseInt(process.env.JOB_MAX_ATTEMPTS, 10) || 3,
+    encryptionKey:
+      process.env.JOB_ENCRYPTION_KEY ||
+      process.env.JWT_SECRET ||
+      process.env.SESSION_SECRET ||
+      'dev_session_secret_change_in_production_min_32_chars',
+  },
+
   ai: {
     apiKey: process.env.DEFAULT_AI_API_KEY || process.env.OPENAI_API_KEY || '',
     baseUrl: process.env.DEFAULT_AI_BASE_URL || process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1',

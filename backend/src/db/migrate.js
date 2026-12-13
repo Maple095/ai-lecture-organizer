@@ -257,6 +257,27 @@ CREATE TABLE IF NOT EXISTS "cheat_sheets" (
   "updated_at" timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS "idx_cheat_sheets_user_course" ON "cheat_sheets"("user_id", "course_id");
+
+-- 進階功能：PostgreSQL 背景工作佇列（OCR、影片轉錄移出 Web 行程，伺服器重啟後可接續）
+CREATE TABLE IF NOT EXISTS "processing_jobs" (
+  "id" uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  "job_type" varchar(50) NOT NULL DEFAULT 'process_document',
+  "document_id" uuid REFERENCES "documents"("id") ON DELETE CASCADE,
+  "user_id" uuid REFERENCES "users"("id") ON DELETE CASCADE,
+  "status" varchar(20) NOT NULL DEFAULT 'queued',
+  "attempts" integer NOT NULL DEFAULT 0,
+  "max_attempts" integer NOT NULL DEFAULT 3,
+  "run_after" timestamptz NOT NULL DEFAULT now(),
+  "locked_at" timestamptz,
+  "locked_by" varchar(100),
+  "payload_encrypted" text,
+  "last_error" text,
+  "created_at" timestamptz NOT NULL DEFAULT now(),
+  "updated_at" timestamptz NOT NULL DEFAULT now(),
+  "finished_at" timestamptz
+);
+CREATE INDEX IF NOT EXISTS "idx_processing_jobs_queue" ON "processing_jobs"("status", "run_after");
+CREATE INDEX IF NOT EXISTS "idx_processing_jobs_document" ON "processing_jobs"("document_id");
 `;
 
 export async function runMigration() {

@@ -58,23 +58,38 @@ export async function processDocument(documentId, options = {}) {
     const ext = (doc.file_extension || path.extname(doc.original_filename || '')).toLowerCase();
     const isMedia = Boolean(MEDIA_EXTENSIONS[ext]);
 
-    // 2. 自儲存層載入實體檔案（大型影音檔採串流驗證，避免 500MB 塞爆記憶體）
-    const fullPath = storageAdapter.resolveSafePath(doc.storage_path);
+    // 2~4. 自儲存層載入實體檔案、驗證 SHA-256、解析內容
+    //      （大型影音檔採串流驗證，避免 500MB 塞爆記憶體；S3 模式會先下載到暫存檔）
+    const onProgress = ({ current, total }) => {
+      const pct = total > 0 ? Math.min(95, Math.round((current / total) * 95)) : 0;
+      query('UPDATE documents SET processing_progress = $1 WHERE id = $2;', [pct, doc.id]).catch(() => {});
+    };
+
     let buffer = null;
     let fileSize = 0;
-    let computedHash = '';
+    let parseResult;
 
     if (isMedia) {
-      if (!fs.existsSync(fullPath)) {
+      const handled = await storageAdapter.withLocalFile(doc.storage_path, async (localPath) => {
+        const statRes = await streamSha256(localPath);
+        fileSize = statRes.size;
+        if (statRes.checksum !== doc.checksum_sha256) {
+          throw new Error(`FILE_CORRUPTED: SHA-256 mismatch (expected: ${doc.checksum_sha256}, actual: ${statRes.checksum})`);
+        }
+        return parseMediaFile(localPath, {
+          filename: doc.original_filename,
+          onProgress,
+          apiKey: options.apiKey || null,
+          baseUrl: options.baseUrl || null,
+        });
+      });
+      if (!handled) {
         throw new Error(`FILE_NOT_FOUND: Physical media file missing at ${doc.storage_path}`);
       }
-      const statRes = await streamSha256(fullPath);
-      computedHash = statRes.checksum;
-      fileSize = statRes.size;
+      parseResult = handled.result;
     } else {
-      if (fs.existsSync(fullPath)) {
-        buffer = await fs.promises.readFile(fullPath);
-      } else {
+      buffer = await storageAdapter.readFile(doc.storage_path);
+      if (!buffer) {
         const binRes = await query('SELECT file_data FROM documents WHERE id = $1;', [documentId]);
         const dbData = binRes.rows[0]?.file_data;
         if (!dbData) {
@@ -83,33 +98,17 @@ export async function processDocument(documentId, options = {}) {
         buffer = Buffer.isBuffer(dbData) ? dbData : Buffer.from(dbData);
       }
       fileSize = buffer.length;
-      computedHash = crypto.createHash('sha256').update(buffer).digest('hex');
+      const computedHash = crypto.createHash('sha256').update(buffer).digest('hex');
+      if (computedHash !== doc.checksum_sha256) {
+        throw new Error(`FILE_CORRUPTED: SHA-256 mismatch (expected: ${doc.checksum_sha256}, actual: ${computedHash})`);
+      }
+      parseResult = await getParserForFile(doc.file_extension, doc.mime_type).parse(buffer, {
+        documentId: doc.id,
+        userId: doc.user_id,
+        filename: doc.original_filename,
+        onProgress,
+      });
     }
-
-    // 3. 完整性驗證 (SHA-256 比對)
-    if (computedHash !== doc.checksum_sha256) {
-      throw new Error(`FILE_CORRUPTED: SHA-256 mismatch (expected: ${doc.checksum_sha256}, actual: ${computedHash})`);
-    }
-
-    // 4. 解析多格式文件（影音檔走 FFmpeg 音軌抽取＋分段 Whisper 轉錄）
-    const onProgress = ({ current, total }) => {
-      const pct = total > 0 ? Math.min(95, Math.round((current / total) * 95)) : 0;
-      query('UPDATE documents SET processing_progress = $1 WHERE id = $2;', [pct, doc.id]).catch(() => {});
-    };
-
-    const parseResult = isMedia
-      ? await parseMediaFile(fullPath, {
-          filename: doc.original_filename,
-          onProgress,
-          apiKey: options.apiKey || null,
-          baseUrl: options.baseUrl || null,
-        })
-      : await getParserForFile(doc.file_extension, doc.mime_type).parse(buffer, {
-          documentId: doc.id,
-          userId: doc.user_id,
-          filename: doc.original_filename,
-          onProgress,
-        });
 
     const pageCount = parseResult.metadata?.pageCount ?? parseResult.metadata?.slideCount ?? null;
     const ocrUsed = Boolean(parseResult.metadata?.ocrUsed);
@@ -151,7 +150,7 @@ export async function processDocument(documentId, options = {}) {
     }
 
     // 更新文件狀態為 completed（大型影音不寫入 BYTEA，避免資料庫膨脹）
-    const dbBuffer = (!isMedia || fileSize <= MAX_FILE_SIZE_BYTES) ? buffer : null;
+    const dbBuffer = storageAdapter.kind === 'local' && (!isMedia || fileSize <= MAX_FILE_SIZE_BYTES) ? buffer : null;
     const updateDocSql = `
       UPDATE documents
       SET status = 'completed',

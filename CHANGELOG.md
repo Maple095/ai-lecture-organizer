@@ -11,6 +11,51 @@
 
 ---
 
+## [2026-12-13] 進階功能 1：雲端架構（物件儲存、背景佇列、一鍵部署）
+
+### 新增
+- **S3 相容物件儲存**（新增 `backend/src/storage/s3Adapter.js`，套件 `@aws-sdk/client-s3`、`@aws-sdk/s3-request-presigner`）
+  - 設定 `STORAGE_DRIVER=s3` 後，講義原檔改存 Cloudflare R2 / AWS S3 / MinIO，資料庫只存路徑，不再把整個檔案塞進 PostgreSQL BYTEA。
+  - 下載（`/download`）與影音預覽改為 302 導向 **5 分鐘有效的簽章網址**，檔案流量不經過 Render，影片可用 Range 快轉。PDF / 圖片預覽仍由後端代理，避免前端 pdf.js 遇到跨網域問題。
+  - 新 API `GET /api/documents/:id/signed-url`：取得簽章下載網址（僅物件儲存模式）。
+  - 物件 key 一樣有路徑穿越防護。
+- **PostgreSQL 背景工作佇列**（新增 `backend/src/jobs/jobQueue.js`、`backend/src/jobs/worker.js`、`backend/src/worker.js`、資料表 `processing_jobs`）
+  - 上傳與重新解析改為排入佇列，由 Worker 執行 OCR / 影片轉錄，不再在 HTTP 請求裡直接跑。
+  - 使用 `FOR UPDATE SKIP LOCKED`，多個 Worker 同時執行也不會重複處理；不需要額外架 Redis。
+  - 失敗自動重試（最多 3 次，間隔 30 秒、60 秒、120 秒）；檔案遺失、雜湊不符等錯誤不重試。
+  - Worker 當機或 Render 重啟時，卡住超過 30 分鐘的工作會被自動接手，文件不會永遠卡在「處理中」。
+  - 使用者交給背景工作的 Groq API Key 以 AES-256-GCM 加密存放（新增 `backend/src/utils/secretBox.js`），工作結束即刪除。
+  - 新 API `GET /api/documents/:id/job`：查詢文件的解析工作狀態與重試次數。
+  - 新指令 `npm run worker`：獨立 Worker 行程（Render Background Worker 用）。
+- **`render.yaml`（Infrastructure as Code）**：Render Blueprint 一鍵建立 PostgreSQL + Web 服務，`SESSION_SECRET` 自動產生；選用的獨立 Worker 已寫好範本。
+- **測試**：`backend/tests/storage-s3.test.js`（11 項）、`backend/tests/jobQueue.test.js`（9 項）。
+
+### 變更
+- 儲存層介面新增 `readFile`、`openStream`、`withLocalFile`、`exists`、`getSignedUrl`，本機與 S3 共用；解析流程、下載、預覽、重新解析改用這組介面（`pipelineService.js`、`documentService.js`、`routes/documents.js`）。
+- 本機儲存模式行為不變（磁碟 + BYTEA 備援）。
+- Web 伺服器啟動後預設會在同一行程內跑 Worker（`RUN_WORKER_IN_PROCESS`，預設開啟），免費方案不用另外開服務。
+
+### 部署注意
+| 變數 | 必填 | 說明 |
+|---|---|---|
+| `STORAGE_DRIVER` | 否 | `local`（預設）或 `s3` |
+| `S3_BUCKET` | s3 模式必填 | Bucket 名稱 |
+| `S3_ENDPOINT` | R2 必填 | 例如 `https://<帳號ID>.r2.cloudflarestorage.com` |
+| `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` | s3 模式必填 | R2 API Token 或 AWS IAM 金鑰 |
+| `S3_REGION` | 否 | 預設 `auto`（R2）；AWS 填實際區域如 `ap-northeast-1` |
+| `S3_FORCE_PATH_STYLE` | 否 | MinIO 設 `true` |
+| `S3_SIGNED_URL_TTL` | 否 | 簽章網址有效秒數，預設 300 |
+| `RUN_WORKER_IN_PROCESS` | 否 | 另開獨立 Worker 時設 `false` |
+| `JOB_ENCRYPTION_KEY` | 建議 | 加密背景工作參數的金鑰；未設定沿用 `SESSION_SECRET`。Web 與 Worker 必須相同 |
+
+- 切換到 `s3` 前已上傳的舊檔仍在 PostgreSQL BYTEA，可以照常下載與預覽（有備援）；新上傳的檔案才會進物件儲存。
+- 資料表 `processing_jobs` 會在啟動時自動建立（冪等遷移）。
+
+### 測試
+- 後端測試 157 項全數通過（原有 137 項 + 新增 20 項）。
+
+---
+
 ## [2026-12-13] 安全性強化（P0）
 
 ### 修正

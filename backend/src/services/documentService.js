@@ -208,15 +208,18 @@ export async function uploadDocument({ userId, file, courseId = null, tags = [],
   let saveResult;
   let dbFileData = null;
 
+  // 使用物件儲存（S3/R2）時檔案已經是持久的，不需再把副本塞進 PostgreSQL BYTEA
+  const keepDbCopy = storageAdapter.kind === 'local';
+
   if (file.path) {
-    saveResult = await storageAdapter.saveFile(relativePath, fs.createReadStream(file.path));
-    if (!isMedia && saveResult.size <= MAX_FILE_SIZE_BYTES) {
+    saveResult = await storageAdapter.saveFile(relativePath, fs.createReadStream(file.path), { contentType: mimeType });
+    if (keepDbCopy && !isMedia && saveResult.size <= MAX_FILE_SIZE_BYTES) {
       dbFileData = await fs.promises.readFile(file.path);
     }
   } else {
     const fileBuffer = Buffer.isBuffer(file.buffer) ? file.buffer : Buffer.from(file.buffer);
-    saveResult = await storageAdapter.saveFile(relativePath, fileBuffer);
-    if (!isMedia || saveResult.size <= MAX_FILE_SIZE_BYTES) {
+    saveResult = await storageAdapter.saveFile(relativePath, fileBuffer, { contentType: mimeType });
+    if (keepDbCopy && (!isMedia || saveResult.size <= MAX_FILE_SIZE_BYTES)) {
       dbFileData = fileBuffer;
     }
   }
