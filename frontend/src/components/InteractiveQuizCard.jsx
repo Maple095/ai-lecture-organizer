@@ -34,16 +34,28 @@ export function removeMistakesByQuestions(questionTexts) {
   return next;
 }
 
-export default function InteractiveQuizCard({ questions = [], scopeLabel = '一般練習' }) {
+export default function InteractiveQuizCard({
+  questions = [],
+  scopeLabel = '一般練習',
+  quizId = null,
+  onScoreRecorded,
+  onCreateWrongFlashcards,
+}) {
   const [answers, setAnswers] = useState({});
   const [submitted, setSubmitted] = useState(false);
   const [practicingMistakes, setPracticingMistakes] = useState(false);
   const [mistakes, setMistakes] = useState(() => readMistakeNotebook());
   const [mistakeNotice, setMistakeNotice] = useState('');
+  const [lastWrongItems, setLastWrongItems] = useState([]);
+  const [creatingWrongDeck, setCreatingWrongDeck] = useState(false);
 
   useEffect(() => {
     setMistakes(readMistakeNotebook());
-  }, [questions]);
+    setAnswers({});
+    setSubmitted(false);
+    setMistakeNotice('');
+    setLastWrongItems([]);
+  }, [quizId, questions]);
 
   const activeQuestions = practicingMistakes ? mistakes : questions;
 
@@ -79,6 +91,11 @@ export default function InteractiveQuizCard({ questions = [], scopeLabel = '一�
         });
       }
     });
+
+    setLastWrongItems(wrongOnes);
+    if (!practicingMistakes && onScoreRecorded) {
+      onScoreRecorded(activeQuestions.length - wrongOnes.length);
+    }
 
     if (practicingMistakes && correctedOnes.length > 0) {
       const updated = removeMistakesByQuestions(correctedOnes);
@@ -124,7 +141,33 @@ export default function InteractiveQuizCard({ questions = [], scopeLabel = '一�
             : `🎯 互動式隨堂測驗（共 ${activeQuestions.length} 題）`}
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+          {submitted && lastWrongItems.length > 0 && onCreateWrongFlashcards && (
+            <button
+              type="button"
+              disabled={creatingWrongDeck}
+              onClick={async () => {
+                try {
+                  setCreatingWrongDeck(true);
+                  await onCreateWrongFlashcards(lastWrongItems);
+                } finally {
+                  setCreatingWrongDeck(false);
+                }
+              }}
+              style={{
+                fontSize: '0.75rem',
+                padding: '0.28rem 0.65rem',
+                borderRadius: '6px',
+                border: '1px solid var(--primary)',
+                backgroundColor: 'var(--primary)',
+                color: '#ffffff',
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              {creatingWrongDeck ? '生成中...' : `🃏 將錯題生成記憶卡（${lastWrongItems.length} 題）`}
+            </button>
+          )}
           {mistakes.length > 0 && !practicingMistakes && (
             <button
               type="button"

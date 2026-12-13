@@ -27,24 +27,40 @@ export default function StudyToolsPanel({ courses = [], onDocumentsChanged, onOp
   const [noteSyncBanner, setNoteSyncBanner] = useState(null); // { notebookId, pdfUrl, pdfFilename, pageCount }
   const pdfPrintRef = useRef(null);
 
-  // 5 題隨堂測驗與記憶卡狀態
-  const [quizQuestions, setQuizQuestions] = useState([]);
-  const [flashcards, setFlashcards] = useState([]);
+  // 5 題隨堂測驗與記憶卡持久化狀態
+  const [savedQuizzes, setSavedQuizzes] = useState([]);
+  const [activeQuiz, setActiveQuiz] = useState(null);
+  const [savedDecks, setSavedDecks] = useState([]);
+  const [activeDeck, setActiveDeck] = useState(null);
 
   useEffect(() => {
     async function loadInitial() {
       try {
-        const [docRes, notesRes] = await Promise.all([
+        const [docRes, notesRes, quizzesRes, decksRes] = await Promise.all([
           apiFetch('/api/documents?page=1&limit=100'),
           apiFetch('/api/chat/study-notes'),
+          apiFetch('/api/chat/saved-quizzes'),
+          apiFetch('/api/chat/saved-flashcards'),
         ]);
         if (docRes.ok) {
-          const dj = await docRes.json();
+          const dj = await safeParseJsonResponse(docRes);
           if (dj.success) setDocuments(dj.data?.items || []);
         }
         if (notesRes.ok) {
-          const nj = await notesRes.json();
+          const nj = await safeParseJsonResponse(notesRes);
           if (nj.success) setSavedNotes(nj.data?.items || []);
+        }
+        if (quizzesRes.ok) {
+          const qj = await safeParseJsonResponse(quizzesRes);
+          const qItems = qj.data?.items || [];
+          setSavedQuizzes(qItems);
+          if (qItems.length > 0) setActiveQuiz(qItems[0]);
+        }
+        if (decksRes.ok) {
+          const fj = await safeParseJsonResponse(decksRes);
+          const fItems = fj.data?.items || [];
+          setSavedDecks(fItems);
+          if (fItems.length > 0) setActiveDeck(fItems[0]);
         }
       } catch {
         // ignore initial fetch error
@@ -148,11 +164,22 @@ export default function StudyToolsPanel({ courses = [], onDocumentsChanged, onOp
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(buildRequestPayload()),
       });
-      const json = await res.json();
-      if (!res.ok || !json.success) {
+      const json = await safeParseJsonResponse(res);
+      if (!json.success) {
         throw new Error(json.error?.message || '生成隨堂測驗失敗');
       }
-      setQuizQuestions(json.data.questions || []);
+      const questions = json.data?.questions || [];
+      const title = `${topic.trim() || currentScopeLabel} - 隨堂測驗`;
+      const effectiveCourseId = scopeType === 'course' ? (selectedCourseId || null) : null;
+      const saveRes = await apiFetch('/api/chat/saved-quizzes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ courseId: effectiveCourseId, title, questions }),
+      });
+      const saveJson = await safeParseJsonResponse(saveRes);
+      const savedQuiz = saveJson.data || { id: `local-q-${Date.now()}`, title, questions, last_score: null };
+      setSavedQuizzes((prev) => [savedQuiz, ...prev]);
+      setActiveQuiz(savedQuiz);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -170,15 +197,149 @@ export default function StudyToolsPanel({ courses = [], onDocumentsChanged, onOp
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ...buildRequestPayload(), count: 8 }),
       });
-      const json = await res.json();
-      if (!res.ok || !json.success) {
+      const json = await safeParseJsonResponse(res);
+      if (!json.success) {
         throw new Error(json.error?.message || '生成翻面記憶卡失敗');
       }
-      setFlashcards(json.data.flashcards || []);
+      const rawCards = json.data?.flashcards || [];
+      const normalizedCards = rawCards.map((c, idx) => ({
+        id: c.id || `fc_${Date.now()}_${idx}`,
+        index: idx,
+        front: c.front || '',
+        back: c.back || '',
+        mastered: false,
+        sourceRef: c.sourceDoc ? `${c.sourceDoc}${c.pageNumber ? ` · p.${c.pageNumber}` : ''}` : '',
+        sourceDoc: c.sourceDoc || '',
+        pageNumber: c.pageNumber || null,
+      }));
+      const title = `${topic.trim() || currentScopeLabel} - 翻面記憶卡`;
+      const effectiveCourseId = scopeType === 'course' ? (selectedCourseId || null) : null;
+      const saveRes = await apiFetch('/api/chat/saved-flashcards', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          courseId: effectiveCourseId,
+          title,
+          sourceType: 'generated',
+          cards: normalizedCards,
+        }),
+      });
+      const saveJson = await safeParseJsonResponse(saveRes);
+      const savedDeck = saveJson.data || {
+        id: `local-d-${Date.now()}`,
+        title,
+        source_type: 'generated',
+        cards: normalizedCards,
+      };
+      setSavedDecks((prev) => [savedDeck, ...prev]);
+      setActiveDeck(savedDeck);
     } catch (err) {
       setError(err.message);
     } finally {
       setLoadingMode('');
+    }
+  }
+
+  async function handleRecordQuizScore(score) {
+    if (!activeQuiz?.id || String(activeQuiz.id).startsWith('local-')) return;
+    try {
+      const res = await apiFetch(`/api/chat/saved-quizzes/${activeQuiz.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ lastScore: score }),
+      });
+      const json = await safeParseJsonResponse(res);
+      if (json.success && json.data) {
+        setActiveQuiz(json.data);
+        setSavedQuizzes((prev) => prev.map((q) => (q.id === json.data.id ? json.data : q)));
+      }
+    } catch {
+      // ignore score sync error
+    }
+  }
+
+  async function handleCreateWrongFlashcards(wrongItems = []) {
+    if (!Array.isArray(wrongItems) || wrongItems.length === 0) return;
+    setError('');
+    try {
+      const cards = wrongItems.map((w, idx) => {
+        const correctOpt = Array.isArray(w.options) ? (w.options[w.correctIndex] || '') : '';
+        return {
+          id: `wrong_${Date.now()}_${idx}`,
+          index: idx,
+          front: w.question || '錯題概念',
+          back: `正確答案：${correctOpt}${w.explanation ? `\n\n解析：${w.explanation}` : ''}`,
+          mastered: false,
+          sourceRef: w.category || '錯題複習',
+        };
+      });
+      const title = `🔥 錯題複習記憶卡 - ${activeQuiz?.title || currentScopeLabel}`;
+      const effectiveCourseId = activeQuiz?.course_id || (scopeType === 'course' ? (selectedCourseId || null) : null);
+      const res = await apiFetch('/api/chat/saved-flashcards', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          courseId: effectiveCourseId,
+          title,
+          sourceType: 'wrong_answer',
+          cards,
+        }),
+      });
+      const json = await safeParseJsonResponse(res);
+      if (json.success && json.data) {
+        setSavedDecks((prev) => [json.data, ...prev]);
+        setActiveDeck(json.data);
+      }
+    } catch (err) {
+      setError(`建立錯題記憶卡失敗：${err.message}`);
+    }
+  }
+
+  async function handleMasteredChange(updatedCards) {
+    if (!activeDeck?.id) return;
+    setActiveDeck((prev) => (prev ? { ...prev, cards: updatedCards } : prev));
+    setSavedDecks((prev) => prev.map((d) => (d.id === activeDeck.id ? { ...d, cards: updatedCards } : d)));
+    if (String(activeDeck.id).startsWith('local-')) return;
+    try {
+      await apiFetch(`/api/chat/saved-flashcards/${activeDeck.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cards: updatedCards }),
+      });
+    } catch {
+      // ignore mastered sync error
+    }
+  }
+
+  async function handleDeleteQuiz(quizId, e) {
+    e.stopPropagation();
+    try {
+      const res = await apiFetch(`/api/chat/saved-quizzes/${quizId}`, { method: 'DELETE' });
+      if (res.ok) {
+        setSavedQuizzes((prev) => {
+          const next = prev.filter((q) => q.id !== quizId);
+          if (activeQuiz?.id === quizId) setActiveQuiz(next[0] || null);
+          return next;
+        });
+      }
+    } catch {
+      // ignore delete error
+    }
+  }
+
+  async function handleDeleteDeck(deckId, e) {
+    e.stopPropagation();
+    try {
+      const res = await apiFetch(`/api/chat/saved-flashcards/${deckId}`, { method: 'DELETE' });
+      if (res.ok) {
+        setSavedDecks((prev) => {
+          const next = prev.filter((d) => d.id !== deckId);
+          if (activeDeck?.id === deckId) setActiveDeck(next[0] || null);
+          return next;
+        });
+      }
+    } catch {
+      // ignore delete error
     }
   }
 
@@ -250,7 +411,7 @@ export default function StudyToolsPanel({ courses = [], onDocumentsChanged, onOp
           📝 AI 學習筆記與 5 題隨堂測驗
         </h3>
         <p style={{ fontSize: '0.82rem', color: 'var(--text-muted)', marginBottom: '1rem' }}>
-          依據您的講義自動整理結構化重點筆記，或產生 5 題單選隨堂測驗即時檢驗學習成效（沿用 AI 問答面板之 API Key 設定）。
+          依據您的講義自動整理結構化重點筆記，或產生 5 題單選隨堂測驗即時檢驗學習成效。
         </p>
 
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '0.85rem' }}>
@@ -422,13 +583,112 @@ export default function StudyToolsPanel({ courses = [], onDocumentsChanged, onOp
         )}
       </div>
 
-      {/* 互動式翻面記憶卡 */}
-      {flashcards.length > 0 && (
-        <InteractiveFlashcard flashcards={flashcards} />
+      {/* 已儲存記憶卡組切換與互動式翻面記憶卡 */}
+      {savedDecks.length > 0 && (
+        <div className="card">
+          <h4 style={{ fontSize: '1rem', fontWeight: 700, color: 'var(--primary)', marginBottom: '0.6rem' }}>
+            🃏 翻面記憶卡庫 ({savedDecks.length})
+          </h4>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem', marginBottom: activeDeck ? '0.85rem' : 0 }}>
+            {savedDecks.map((d) => {
+              const cardsArr = Array.isArray(d.cards) ? d.cards : [];
+              const masteredCnt = cardsArr.filter((c) => c?.mastered).length;
+              return (
+                <div
+                  key={d.id}
+                  onClick={() => setActiveDeck(d)}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '0.4rem',
+                    padding: '0.35rem 0.65rem',
+                    borderRadius: '6px',
+                    fontSize: '0.8rem',
+                    cursor: 'pointer',
+                    backgroundColor: activeDeck?.id === d.id ? 'var(--primary-light)' : 'var(--surface-muted)',
+                    border: activeDeck?.id === d.id ? '1px solid var(--primary-border)' : '1px solid var(--border-color)',
+                    fontWeight: activeDeck?.id === d.id ? 600 : 400,
+                  }}
+                >
+                  <span>{d.title}</span>
+                  <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>
+                    ({masteredCnt}/{cardsArr.length})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={(e) => handleDeleteDeck(d.id, e)}
+                    style={{ border: 'none', background: 'none', color: 'var(--text-muted)', cursor: 'pointer', padding: 0, fontSize: '0.8rem' }}
+                    title="刪除此記憶卡組"
+                  >
+                    ×
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+          {activeDeck && Array.isArray(activeDeck.cards) && activeDeck.cards.length > 0 && (
+            <InteractiveFlashcard
+              flashcards={activeDeck.cards}
+              deckId={activeDeck.id}
+              deckTitle={activeDeck.title}
+              onMasteredChange={handleMasteredChange}
+            />
+          )}
+        </div>
       )}
 
-      {/* 互動式 5 題隨堂測驗與錯題本 */}
-      <InteractiveQuizCard questions={quizQuestions} scopeLabel={currentScopeLabel} />
+      {/* 已儲存隨堂測驗切換與互動式測驗區 */}
+      {(savedQuizzes.length > 0 || activeQuiz) && (
+        <div className="card">
+          <h4 style={{ fontSize: '1rem', fontWeight: 700, color: 'var(--primary)', marginBottom: '0.6rem' }}>
+            🎯 隨堂測驗紀錄 ({savedQuizzes.length})
+          </h4>
+          {savedQuizzes.length > 0 && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem', marginBottom: '0.5rem' }}>
+              {savedQuizzes.map((q) => (
+                <div
+                  key={q.id}
+                  onClick={() => setActiveQuiz(q)}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '0.4rem',
+                    padding: '0.35rem 0.65rem',
+                    borderRadius: '6px',
+                    fontSize: '0.8rem',
+                    cursor: 'pointer',
+                    backgroundColor: activeQuiz?.id === q.id ? 'var(--primary-light)' : 'var(--surface-muted)',
+                    border: activeQuiz?.id === q.id ? '1px solid var(--primary-border)' : '1px solid var(--border-color)',
+                    fontWeight: activeQuiz?.id === q.id ? 600 : 400,
+                  }}
+                >
+                  <span>{q.title}</span>
+                  {q.last_score !== null && q.last_score !== undefined && (
+                    <span style={{ fontSize: '0.7rem', color: 'var(--success)', fontWeight: 600 }}>
+                      ({q.last_score}/{Array.isArray(q.questions) ? q.questions.length : 5})
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={(e) => handleDeleteQuiz(q.id, e)}
+                    style={{ border: 'none', background: 'none', color: 'var(--text-muted)', cursor: 'pointer', padding: 0, fontSize: '0.8rem' }}
+                    title="刪除此測驗紀錄"
+                  >
+                    ×
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+          <InteractiveQuizCard
+            questions={activeQuiz?.questions || []}
+            quizId={activeQuiz?.id || null}
+            scopeLabel={activeQuiz?.title || currentScopeLabel}
+            onScoreRecorded={handleRecordQuizScore}
+            onCreateWrongFlashcards={handleCreateWrongFlashcards}
+          />
+        </div>
+      )}
 
       {/* 學習筆記檢視與歷史清單 */}
       {(activeNote || savedNotes.length > 0) && (

@@ -257,6 +257,29 @@ CREATE TABLE IF NOT EXISTS "cheat_sheets" (
   "updated_at" timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS "idx_cheat_sheets_user_course" ON "cheat_sheets"("user_id", "course_id");
+
+-- 持久化隨堂測驗與翻面記憶卡組
+CREATE TABLE IF NOT EXISTS "saved_quizzes" (
+  "id" uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  "user_id" uuid NOT NULL REFERENCES "users"("id") ON DELETE CASCADE,
+  "course_id" uuid REFERENCES "courses"("id") ON DELETE SET NULL,
+  "title" varchar(255) NOT NULL,
+  "questions" jsonb NOT NULL DEFAULT '[]'::jsonb,
+  "last_score" integer,
+  "created_at" timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS "idx_saved_quizzes_user_id" ON "saved_quizzes"("user_id", "created_at" DESC);
+
+CREATE TABLE IF NOT EXISTS "saved_flashcard_decks" (
+  "id" uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  "user_id" uuid NOT NULL REFERENCES "users"("id") ON DELETE CASCADE,
+  "course_id" uuid REFERENCES "courses"("id") ON DELETE SET NULL,
+  "title" varchar(255) NOT NULL,
+  "source_type" varchar(32) NOT NULL DEFAULT 'generated',
+  "cards" jsonb NOT NULL DEFAULT '[]'::jsonb,
+  "created_at" timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS "idx_saved_flashcard_decks_user_id" ON "saved_flashcard_decks"("user_id", "created_at" DESC);
 `;
 
 export async function runMigration() {

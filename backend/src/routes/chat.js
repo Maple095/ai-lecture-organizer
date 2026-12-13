@@ -15,6 +15,16 @@ import {
   generateQuiz,
   generateFlashcards,
 } from '../services/aiService.js';
+import {
+  listSavedQuizzes,
+  createSavedQuiz,
+  updateSavedQuizScore,
+  deleteSavedQuiz,
+  listSavedFlashcardDecks,
+  createSavedFlashcardDeck,
+  updateSavedFlashcardDeck,
+  deleteSavedFlashcardDeck,
+} from '../services/studyPersistenceService.js';
 
 function handleAiError(res, err, next) {
   if (err.status) {
@@ -495,6 +505,105 @@ router.post('/flashcards', async (req, res, next) => {
       baseUrl: baseUrl || aiConfig?.baseUrl,
       model: model || aiConfig?.model,
     });
+    return successResponse(res, result, 200);
+  } catch (err) {
+    return handleAiError(res, err, next);
+  }
+});
+
+// ============================================================================
+// 隨堂測驗與翻面記憶卡持久化 CRUD
+// ============================================================================
+router.get('/saved-quizzes', async (req, res, next) => {
+  try {
+    const items = await listSavedQuizzes({ userId: req.user.id });
+    return successResponse(res, { items }, 200);
+  } catch (err) {
+    return handleAiError(res, err, next);
+  }
+});
+
+router.post('/saved-quizzes', async (req, res, next) => {
+  try {
+    const { courseId, title, questions, lastScore } = req.body || {};
+    const saved = await createSavedQuiz({
+      userId: req.user.id,
+      courseId,
+      title,
+      questions,
+      lastScore,
+    });
+    return successResponse(res, saved, 201);
+  } catch (err) {
+    return handleAiError(res, err, next);
+  }
+});
+
+router.patch('/saved-quizzes/:id', async (req, res, next) => {
+  try {
+    const { lastScore } = req.body || {};
+    const updated = await updateSavedQuizScore({
+      id: req.params.id,
+      userId: req.user.id,
+      lastScore,
+    });
+    return successResponse(res, updated, 200);
+  } catch (err) {
+    return handleAiError(res, err, next);
+  }
+});
+
+router.delete('/saved-quizzes/:id', async (req, res, next) => {
+  try {
+    const result = await deleteSavedQuiz({ id: req.params.id, userId: req.user.id });
+    return successResponse(res, result, 200);
+  } catch (err) {
+    return handleAiError(res, err, next);
+  }
+});
+
+router.get('/saved-flashcards', async (req, res, next) => {
+  try {
+    const items = await listSavedFlashcardDecks({ userId: req.user.id });
+    return successResponse(res, { items }, 200);
+  } catch (err) {
+    return handleAiError(res, err, next);
+  }
+});
+
+router.post('/saved-flashcards', async (req, res, next) => {
+  try {
+    const { courseId, title, sourceType, cards } = req.body || {};
+    const saved = await createSavedFlashcardDeck({
+      userId: req.user.id,
+      courseId,
+      title,
+      sourceType,
+      cards,
+    });
+    return successResponse(res, saved, 201);
+  } catch (err) {
+    return handleAiError(res, err, next);
+  }
+});
+
+router.patch('/saved-flashcards/:id', async (req, res, next) => {
+  try {
+    const { cards } = req.body || {};
+    const updated = await updateSavedFlashcardDeck({
+      id: req.params.id,
+      userId: req.user.id,
+      cards,
+    });
+    return successResponse(res, updated, 200);
+  } catch (err) {
+    return handleAiError(res, err, next);
+  }
+});
+
+router.delete('/saved-flashcards/:id', async (req, res, next) => {
+  try {
+    const result = await deleteSavedFlashcardDeck({ id: req.params.id, userId: req.user.id });
     return successResponse(res, result, 200);
   } catch (err) {
     return handleAiError(res, err, next);

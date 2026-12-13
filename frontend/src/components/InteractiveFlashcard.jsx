@@ -1,10 +1,26 @@
 import React, { useState, useEffect, useCallback } from 'react';
 
-export default function InteractiveFlashcard({ flashcards = [] }) {
+export default function InteractiveFlashcard({ flashcards = [], deckId = null, deckTitle = '', onMasteredChange }) {
   const [currentIdx, setCurrentIdx] = useState(0);
   const [flipped, setFlipped] = useState(false);
-  const [masteredSet, setMasteredSet] = useState({}); // { [cardIndex]: 'mastered' | 'review' }
+  const [masteredSet, setMasteredSet] = useState(() => {
+    const init = {};
+    (flashcards || []).forEach((c, i) => {
+      if (c?.mastered) init[c.index ?? i] = 'mastered';
+    });
+    return init;
+  }); // { [cardIndex]: 'mastered' | 'review' }
   const [onlyUnmastered, setOnlyUnmastered] = useState(false);
+
+  useEffect(() => {
+    const init = {};
+    (flashcards || []).forEach((c, i) => {
+      if (c?.mastered) init[c.index ?? i] = 'mastered';
+    });
+    setMasteredSet(init);
+    setCurrentIdx(0);
+    setFlipped(false);
+  }, [deckId, flashcards.length]);
 
   const visibleCards = onlyUnmastered
     ? flashcards.filter((c, i) => masteredSet[c.index ?? i] !== 'mastered')
@@ -51,7 +67,15 @@ export default function InteractiveFlashcard({ flashcards = [] }) {
 
   function markCard(status) {
     if (currentKey === null) return;
-    setMasteredSet((prev) => ({ ...prev, [currentKey]: status }));
+    const nextSet = { ...masteredSet, [currentKey]: status };
+    setMasteredSet(nextSet);
+    if (onMasteredChange) {
+      const updatedCards = flashcards.map((c, i) => ({
+        ...c,
+        mastered: nextSet[c.index ?? i] === 'mastered',
+      }));
+      onMasteredChange(updatedCards);
+    }
     if (visibleCards.length > 1) {
       setTimeout(() => goNext(), 160);
     }
