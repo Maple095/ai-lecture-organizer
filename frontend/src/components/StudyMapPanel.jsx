@@ -86,7 +86,7 @@ export default function StudyMapPanel({ data, onOpenSource, onSaved }) {
   function handleNodeClick(node) {
     setSelected(node);
     const first = citations.find((c) => c.citationIndex === node.sources[0]);
-    if (first) onOpenSource(first);
+    if (first) onOpenSource(first, [node.label, node.note].filter(Boolean).join('：'));
   }
 
   async function handleDownloadPng() {

@@ -500,7 +500,7 @@ async function resolveStudyChunks({ userId, documentId = null, documentIds = nul
   return chunks;
 }
 
-function formatCitationsFromChunks(chunks) {
+export function formatCitationsFromChunks(chunks) {
   return chunks.map((c, idx) => ({
     citationIndex: idx + 1,
     chunkId: c.id,
@@ -510,6 +510,8 @@ function formatCitationsFromChunks(chunks) {
     pageNumber: c.page_number ?? c.source_location?.pageNumber ?? c.source_location?.slideNumber ?? null,
     sourceLocation: c.source_location,
     snippet: c.content.slice(0, 220),
+    // 完整段落（上限 2000 字），讓前端可以找出 AI 實際引用的句子並精確標亮
+    content: c.content.slice(0, 2000),
   }));
 }
 

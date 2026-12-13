@@ -9,6 +9,7 @@ import { ImportToNotebookModal } from './NotebookWorkspace';
 import { readStoredAiSettings } from './AiSettingsModal';
 import { apiFetch, safeParseJsonResponse } from '../utils/api';
 import { exportElementToPdfBlob } from '../utils/notePdfGenerator';
+import { extractCitedSentence } from '../utils/citationEvidence';
 
 export default function StudyToolsPanel({ courses = [], onDocumentsChanged, onOpenNotebook }) {
   const [scopeType, setScopeType] = useState('all'); // 'all' | 'course' | 'document'
@@ -219,7 +220,7 @@ export default function StudyToolsPanel({ courses = [], onDocumentsChanged, onOp
       ? (documents.find((d) => d.id === selectedDocumentId)?.original_filename || '講義練習')
       : '全部講義';
 
-  function handleNoteCitationClick(citationNum, sourcesList, matchedSource) {
+  function handleNoteCitationClick(citationNum, sourcesList, matchedSource, contextText = '', nth = 0) {
     const resolvedSource = matchedSource
       || (Array.isArray(sourcesList)
         ? (sourcesList.find((s) => s.citationIndex === citationNum) || sourcesList[citationNum - 1])
@@ -235,7 +236,9 @@ export default function StudyToolsPanel({ courses = [], onDocumentsChanged, onOp
         filename: resolvedSource.filename || resolvedSource.title || docMeta?.original_filename || '講義原文',
         fileExtension: resolvedSource.fileExtension || docMeta?.file_extension,
         pageNumber: resolvedSource.pageNumber ?? resolvedSource.sourceLocation?.pageNumber ?? null,
-        snippet: resolvedSource.snippet || resolvedSource.content || '',
+        snippet: resolvedSource.content || resolvedSource.snippet || '',
+        answerSentence: contextText ? extractCitedSentence(contextText, citationNum, nth) : '',
+        citationIndex: citationNum,
         sourceLocation: resolvedSource.sourceLocation,
         mimeType: docMeta?.mime_type,
         startSeconds: resolvedSource.sourceLocation?.startSeconds ?? 0,
@@ -466,7 +469,7 @@ export default function StudyToolsPanel({ courses = [], onDocumentsChanged, onOp
       {studyMap && (
         <StudyMapPanel
           data={studyMap}
-          onOpenSource={(citation) => handleNoteCitationClick(citation.citationIndex, studyMap.citations, citation)}
+          onOpenSource={(citation, claim) => handleNoteCitationClick(citation.citationIndex, studyMap.citations, citation, claim || '')}
           onSaved={reloadSavedNotes}
         />
       )}

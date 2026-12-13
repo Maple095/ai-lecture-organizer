@@ -5,6 +5,7 @@ import InteractiveFlashcard from './InteractiveFlashcard';
 import RightPreviewDrawer, { formatSourceSnippet } from './RightPreviewDrawer';
 import { ImportToNotebookModal } from './NotebookWorkspace';
 import { readStoredAiSettings } from './AiSettingsModal';
+import { extractCitedSentence } from '../utils/citationEvidence';
 import { apiFetch, isVideoDocument } from '../utils/api';
 
 const QUICK_PROMPTS = [
@@ -520,7 +521,7 @@ export default function AiChatPanel({
     }).catch(() => {});
   }
 
-  function openCitationInDrawer(citation, highlightQuery = '', allMessageCitations = []) {
+  function openCitationInDrawer(citation, highlightQuery = '', allMessageCitations = [], contextText = '', nth = 0) {
     if (!citation) return;
     const resolvedDocId = citation.documentId || citation.document_id;
     if (!resolvedDocId) return;
@@ -573,6 +574,9 @@ export default function AiChatPanel({
       mimeType: matchedDoc?.mime_type || '',
       startSeconds: citation.sourceLocation?.startSeconds ?? 0,
       highlightQuery: highlightQuery || '',
+      // AI 回答中標註這個來源的那一句話，預覽面板據此精確標亮原文
+      answerSentence: contextText ? extractCitedSentence(contextText, citation.citationIndex, nth) : '',
+      citationIndex: citation.citationIndex,
       citedPages,
     });
   }
@@ -632,10 +636,10 @@ export default function AiChatPanel({
     if (onClearPendingVideoAction) onClearPendingVideoAction();
   }, [pendingVideoAction]);
 
-  function handleInlineCitationClick(msgCitations, citationNumber, highlightQuery = '') {
+  function handleInlineCitationClick(msgCitations, citationNumber, highlightQuery = '', contextText = '', nth = 0) {
     if (!Array.isArray(msgCitations) || msgCitations.length === 0) return;
     const found = msgCitations.find((c) => c.citationIndex === citationNumber) || msgCitations[citationNumber - 1];
-    if (found) openCitationInDrawer(found, highlightQuery, msgCitations);
+    if (found) openCitationInDrawer(found, highlightQuery, msgCitations, contextText, nth);
   }
 
   return (
@@ -1044,7 +1048,7 @@ export default function AiChatPanel({
                           <MarkdownRenderer
                             content={msg.content || (loading ? '正在組織回答...' : '')}
                             sources={msg.citations || []}
-                            onCitationClick={(num) => handleInlineCitationClick(msg.citations, num, relatedUserQuestion)}
+                            onCitationClick={(num, _sources, _resolved, contextText, nth) => handleInlineCitationClick(msg.citations, num, relatedUserQuestion, contextText, nth)}
                             onTimestampClick={(sec) => handleTimestampJump(msg, sec)}
                           />
                         )}
