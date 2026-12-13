@@ -541,11 +541,12 @@ router.post('/saved-quizzes', async (req, res, next) => {
 
 router.patch('/saved-quizzes/:id', async (req, res, next) => {
   try {
-    const { lastScore } = req.body || {};
+    const { lastScore, userAnswers } = req.body || {};
     const updated = await updateSavedQuizScore({
       id: req.params.id,
       userId: req.user.id,
       lastScore,
+      userAnswers,
     });
     return successResponse(res, updated, 200);
   } catch (err) {

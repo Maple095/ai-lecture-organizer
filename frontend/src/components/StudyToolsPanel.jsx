@@ -240,13 +240,13 @@ export default function StudyToolsPanel({ courses = [], onDocumentsChanged, onOp
     }
   }
 
-  async function handleRecordQuizScore(score) {
+  async function handleRecordQuizScore(score, userAnswers) {
     if (!activeQuiz?.id || String(activeQuiz.id).startsWith('local-')) return;
     try {
       const res = await apiFetch(`/api/chat/saved-quizzes/${activeQuiz.id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ lastScore: score }),
+        body: JSON.stringify({ lastScore: score, userAnswers }),
       });
       const json = await safeParseJsonResponse(res);
       if (json.success && json.data) {
@@ -683,6 +683,9 @@ export default function StudyToolsPanel({ courses = [], onDocumentsChanged, onOp
           <InteractiveQuizCard
             questions={activeQuiz?.questions || []}
             quizId={activeQuiz?.id || null}
+            isFinalized={Boolean(activeQuiz?.is_finalized || (activeQuiz?.last_score !== null && activeQuiz?.last_score !== undefined))}
+            savedAnswers={activeQuiz?.user_answers || null}
+            savedScore={activeQuiz?.last_score ?? null}
             scopeLabel={activeQuiz?.title || currentScopeLabel}
             onScoreRecorded={handleRecordQuizScore}
             onCreateWrongFlashcards={handleCreateWrongFlashcards}

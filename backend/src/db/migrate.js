@@ -266,8 +266,12 @@ CREATE TABLE IF NOT EXISTS "saved_quizzes" (
   "title" varchar(255) NOT NULL,
   "questions" jsonb NOT NULL DEFAULT '[]'::jsonb,
   "last_score" integer,
+  "user_answers" jsonb,
+  "is_finalized" boolean NOT NULL DEFAULT false,
   "created_at" timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE "saved_quizzes" ADD COLUMN IF NOT EXISTS "user_answers" jsonb;
+ALTER TABLE "saved_quizzes" ADD COLUMN IF NOT EXISTS "is_finalized" boolean NOT NULL DEFAULT false;
 CREATE INDEX IF NOT EXISTS "idx_saved_quizzes_user_id" ON "saved_quizzes"("user_id", "created_at" DESC);
 
 CREATE TABLE IF NOT EXISTS "saved_flashcard_decks" (
