@@ -476,3 +476,38 @@ button.secondary:hover:not(:disabled) {
   margin-left: 1px;
   margin-right: 2px;
 }
+
+/* 翻面學習記憶卡 Markdown + KaTeX 樣式 */
+.flashcard-face .markdown-body {
+  color: inherit;
+}
+
+.flashcard-face .markdown-body p {
+  margin-top: 0;
+  margin-bottom: 0.5rem;
+}
+
+.flashcard-face .markdown-body p:last-child {
+  margin-bottom: 0;
+}
+
+.flashcard-face--front .markdown-body,
+.flashcard-face--front .markdown-body p {
+  text-align: center;
+  font-size: 1.28rem;
+  font-weight: 700;
+}
+
+.flashcard-face--back .markdown-body {
+  text-align: left;
+  font-size: 0.96rem;
+}
+
+.flashcard-face .katex {
+  color: var(--text-main);
+}
+
+[data-theme="dark"] .flashcard-face .katex,
+[data-theme="dark"] .flashcard-face .katex * {
+  color: #f8fafc !important;
+}

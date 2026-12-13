@@ -1,4 +1,14 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import MarkdownRenderer from './MarkdownRenderer';
+
+function formatCardSourceLocation(card) {
+  if (!card) return '';
+  if (card.timestamp) return ` · ${card.timestamp}`;
+  if (!card.pageNumber) return '';
+  const docName = String(card.sourceDoc || '').toLowerCase();
+  const isMedia = /\.(mp4|webm|mp3|m4a)$/i.test(docName) || card.mediaType === 'video' || card.mediaType === 'audio';
+  return isMedia ? ` · 片段 ${card.pageNumber}` : ` · p.${card.pageNumber}`;
+}
 
 export default function InteractiveFlashcard({ flashcards = [], deckId = null, deckTitle = '', onMasteredChange }) {
   const [currentIdx, setCurrentIdx] = useState(0);
@@ -58,7 +68,20 @@ export default function InteractiveFlashcard({ flashcards = [], deckId = null, d
       }
     }
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    function handleCardClick() {
+    const selectedText = typeof window !== 'undefined' ? window.getSelection()?.toString() : '';
+    if (selectedText && selectedText.trim().length > 0) return;
+    setFlipped((f) => !f);
+  }
+
+  function handleScrollAreaClick(e) {
+    const { offsetX, offsetY } = e.nativeEvent;
+    if (offsetX > e.currentTarget.clientWidth || offsetY > e.currentTarget.clientHeight) {
+      e.stopPropagation();
+    }
+  }
+
+  return () => window.removeEventListener('keydown', handleKeyDown);
   }, [goPrev, goNext]);
 
   if (!Array.isArray(flashcards) || flashcards.length === 0) return null;
@@ -78,6 +101,19 @@ export default function InteractiveFlashcard({ flashcards = [], deckId = null, d
     }
     if (visibleCards.length > 1) {
       setTimeout(() => goNext(), 160);
+    }
+  }
+
+  function handleCardClick() {
+    const selectedText = typeof window !== 'undefined' ? window.getSelection()?.toString() : '';
+    if (selectedText && selectedText.trim().length > 0) return;
+    setFlipped((f) => !f);
+  }
+
+  function handleScrollAreaClick(e) {
+    const { offsetX, offsetY } = e.nativeEvent;
+    if (offsetX > e.currentTarget.clientWidth || offsetY > e.currentTarget.clientHeight) {
+      e.stopPropagation();
     }
   }
 
@@ -124,74 +160,111 @@ export default function InteractiveFlashcard({ flashcards = [], deckId = null, d
             <span>第 {safeIdx + 1} / {visibleCards.length} 張（點擊卡片或按 Space 翻面，← → 切換）</span>
             <span>
               📄 {currentCard.sourceDoc}
-              {currentCard.pageNumber ? ` · p.${currentCard.pageNumber}` : ''}
+              {formatCardSourceLocation(currentCard)}
             </span>
           </div>
 
           {/* 3D 翻轉容器 */}
           <div
-            onClick={() => setFlipped((f) => !f)}
+            onClick={handleCardClick}
             style={{
               perspective: '1000px',
               cursor: 'pointer',
-              minHeight: '190px',
+              height: '320px',
             }}
           >
             <div style={{
               position: 'relative',
               width: '100%',
-              minHeight: '190px',
+              height: '320px',
               transformStyle: 'preserve-3d',
               transition: 'transform 0.45s cubic-bezier(0.22, 1, 0.36, 1)',
               transform: flipped ? 'rotateY(180deg)' : 'rotateY(0deg)',
             }}>
               {/* 正面 */}
-              <div style={{
-                position: 'absolute',
-                inset: 0,
-                backfaceVisibility: 'hidden',
-                backgroundColor: 'var(--surface-muted)',
-                border: '2px solid var(--primary-border)',
-                borderRadius: '12px',
-                padding: '1.5rem',
-                display: 'flex',
-                flexDirection: 'column',
-                justifyContent: 'center',
-                alignItems: 'center',
-                textAlign: 'center',
-              }}>
-                <span style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--primary)', marginBottom: '0.5rem', textTransform: 'uppercase' }}>
+              <div
+                className="flashcard-face flashcard-face--front"
+                style={{
+                  position: 'absolute',
+                  inset: 0,
+                  backfaceVisibility: 'hidden',
+                  backgroundColor: 'var(--surface-muted)',
+                  border: '2px solid var(--primary-border)',
+                  borderRadius: '12px',
+                  padding: '1.25rem 1.5rem',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  justifyContent: 'center',
+                  alignItems: 'center',
+                  textAlign: 'center',
+                  overflow: 'hidden',
+                }}
+              >
+                <span style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--primary)', marginBottom: '0.5rem', textTransform: 'uppercase', flexShrink: 0 }}>
                   問題 / 核心名詞
                 </span>
-                <div style={{ fontSize: '1.08rem', fontWeight: 700, color: 'var(--text-main)', lineHeight: 1.5 }}>
-                  {currentCard.front}
+                <div
+                  onClick={handleScrollAreaClick}
+                  style={{
+                    width: '100%',
+                    maxHeight: '220px',
+                    overflowY: 'auto',
+                    fontSize: '1.28rem',
+                    fontWeight: 700,
+                    color: 'var(--text-main)',
+                    lineHeight: 1.55,
+                    wordBreak: 'break-word',
+                    overflowWrap: 'anywhere',
+                    padding: '0 0.25rem',
+                  }}
+                >
+                  <MarkdownRenderer content={currentCard.front} />
                 </div>
-                <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginTop: '0.9rem' }}>
+                <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginTop: '0.75rem', flexShrink: 0 }}>
                   點擊查看解答 ↻
                 </span>
               </div>
 
               {/* 背面 */}
-              <div style={{
-                position: 'absolute',
-                inset: 0,
-                backfaceVisibility: 'hidden',
-                transform: 'rotateY(180deg)',
-                backgroundColor: 'var(--primary-light)',
-                border: '2px solid var(--primary)',
-                borderRadius: '12px',
-                padding: '1.5rem',
-                display: 'flex',
-                flexDirection: 'column',
-                justifyContent: 'center',
-                alignItems: 'center',
-                textAlign: 'center',
-              }}>
-                <span style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--primary)', marginBottom: '0.5rem' }}>
+              <div
+                className="flashcard-face flashcard-face--back"
+                style={{
+                  position: 'absolute',
+                  inset: 0,
+                  backfaceVisibility: 'hidden',
+                  transform: 'rotateY(180deg)',
+                  backgroundColor: 'var(--primary-light)',
+                  border: '2px solid var(--primary)',
+                  borderRadius: '12px',
+                  padding: '1.25rem 1.5rem',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  justifyContent: 'flex-start',
+                  alignItems: 'stretch',
+                  textAlign: 'left',
+                  overflow: 'hidden',
+                }}
+              >
+                <span style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--primary)', marginBottom: '0.5rem', flexShrink: 0 }}>
                   精簡解答 / 定義
                 </span>
-                <div style={{ fontSize: '0.96rem', color: 'var(--text-main)', lineHeight: 1.6 }}>
-                  {currentCard.back}
+                <div
+                  onClick={handleScrollAreaClick}
+                  style={{
+                    flex: 1,
+                    width: '100%',
+                    maxHeight: '250px',
+                    overflowY: 'auto',
+                    fontSize: '0.96rem',
+                    color: 'var(--text-main)',
+                    lineHeight: 1.65,
+                    textAlign: 'left',
+                    wordBreak: 'break-word',
+                    overflowWrap: 'anywhere',
+                    paddingRight: '0.35rem',
+                  }}
+                >
+                  <MarkdownRenderer content={currentCard.back} />
                 </div>
               </div>
             </div>
