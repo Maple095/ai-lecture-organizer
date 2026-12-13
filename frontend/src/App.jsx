@@ -13,8 +13,6 @@ import StudyToolsPanel from './components/StudyToolsPanel';
 import CheatSheetView from './components/CheatSheetView';
 import NotebookWorkspace from './components/NotebookWorkspace';
 import AiSettingsModal, { readStoredAiSettings } from './components/AiSettingsModal';
-import UsagePanel from './components/UsagePanel';
-import SharedCoursePage from './components/SharedCoursePage';
 
 function MainDashboard() {
   const { user } = useAuth();
@@ -132,7 +130,6 @@ function MainDashboard() {
 
       {activeView === 'library' && (
         <div style={{ maxWidth: '1000px', margin: '0 auto' }}>
-          <UsagePanel refreshTrigger={refreshTrigger} />
           <CourseSidebar
             courses={courses}
             selectedCourseId={selectedCourseId}
@@ -199,22 +196,7 @@ function MainDashboard() {
   );
 }
 
-// 公開唯讀分享頁：/share/<token>，不需要登入
-function getShareToken() {
-  if (typeof window === 'undefined') return null;
-  const match = window.location.pathname.match(/^\/share\/([A-Za-z0-9_-]+)\/?$/);
-  return match ? match[1] : null;
-}
-
 export default function App() {
-  const shareToken = getShareToken();
-  if (shareToken) {
-    return (
-      <ThemeProvider>
-        <SharedCoursePage token={shareToken} />
-      </ThemeProvider>
-    );
-  }
   return (
     <ThemeProvider>
       <AuthProvider>

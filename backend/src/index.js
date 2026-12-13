@@ -1,10 +1,7 @@
 import { createApp } from './app.js';
-import { config, assertProductionSecrets } from './config/index.js';
+import { config } from './config/index.js';
 import { pool } from './db/index.js';
 import { runMigration } from './db/migrate.js';
-import { startWorker } from './jobs/worker.js';
-
-assertProductionSecrets();
 
 const app = createApp();
 
@@ -36,15 +33,9 @@ async function runStartupMigration() {
 // 立即綁定 0.0.0.0 與 PORT，確保 Render 部署在 1 秒內偵測到開放連接埠
 const server = app.listen(PORT, HOST, () => {
   console.log(`[Server] Listening on 0.0.0.0:${PORT} (env: ${config.env})`);
-  // 於伺服器監聽啟動後非阻塞執行資料庫遷移，完成後啟動內建背景 Worker
-  runStartupMigration().then(() => {
-    if (config.env !== 'test' && config.jobs.runInProcess) {
-      inProcessWorker = startWorker({ workerId: `web-${process.pid}` });
-    }
-  });
+  // 於伺服器監聽啟動後非阻塞執行資料庫遷移
+  runStartupMigration();
 });
-
-let inProcessWorker = null;
 
 // 優雅關機處理 (Graceful Shutdown)
 function handleShutdown(signal) {
@@ -52,7 +43,6 @@ function handleShutdown(signal) {
   server.close(async () => {
     console.log('[Server] HTTP server closed.');
     try {
-      if (inProcessWorker) await inProcessWorker.stop();
       await pool.end();
       console.log('[Database] Database pool drained.');
       process.exit(0);

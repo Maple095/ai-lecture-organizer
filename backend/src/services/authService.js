@@ -2,7 +2,6 @@ import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import { query } from '../db/index.js';
 import { config } from '../config/index.js';
-import { isMailConfigured, sendPasswordResetMail } from './mailService.js';
 
 const SALT_ROUNDS = 10;
 
@@ -179,22 +178,9 @@ export async function requestPasswordReset({ email }) {
     [user.id, tokenHash]
   );
 
-  // ★ 安全修正：日誌不再記錄 Email 與明文 token（看得到日誌的人不應能重設任何帳號）
-  console.log(`[Auth Password Reset] Token generated for userId=${user.id}`);
+  console.log(`[Auth Password Reset] Token generated for userId=${user.id} email=${user.email} token=${rawToken}`);
 
-  if (isMailConfigured()) {
-    try {
-      await sendPasswordResetMail({ to: user.email, displayName: user.display_name, token: rawToken });
-    } catch (mailErr) {
-      // 寄信失敗時不洩漏給前端（避免藉此判斷帳號是否存在），僅記錄伺服器日誌
-      console.error(`[Auth Password Reset] Failed to send mail for userId=${user.id}: ${mailErr.message}`);
-    }
-  } else if (config.isProduction) {
-    console.warn('[Auth Password Reset] RESEND_API_KEY / MAIL_FROM 未設定，使用者將收不到重設驗證碼');
-  }
-
-  // 正式環境永遠不回傳 token；僅在開發 / 測試環境方便本機除錯
-  const shouldExposeToken = !config.isProduction;
+  const shouldExposeToken = !config.isProduction || process.env.EXPOSE_RESET_TOKEN === 'true';
 
   return {
     requested: true,

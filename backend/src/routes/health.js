@@ -14,18 +14,22 @@ router.get('/', async (req, res) => {
     const dbRes = await query('SELECT 1 AS healthy, NOW() AS server_time');
     const dbLatency = Date.now() - startTime;
 
-    // ★ 安全修正：對外只回傳必要的狀態，不公開環境名稱、資料庫時間與錯誤細節
     return successResponse(res, {
       status: 'healthy',
-      database: dbRes.rows[0].healthy === 1 ? 'connected' : 'degraded',
-      latencyMs: dbLatency,
+      uptime: process.uptime(),
+      timestamp: new Date().toISOString(),
+      database: {
+        status: dbRes.rows[0].healthy === 1 ? 'connected' : 'degraded',
+        serverTime: dbRes.rows[0].server_time,
+        latencyMs: dbLatency,
+      },
+      environment: process.env.NODE_ENV || 'development',
     }, 200, 'System is healthy');
   } catch (err) {
-    console.error(`[Health Check] Database connection failed: ${err.message}`);
     return errorResponse(
       res,
       'HEALTH_CHECK_FAILED',
-      'Database connection failed',
+      `Database connection failed: ${err.message}`,
       503
     );
   }

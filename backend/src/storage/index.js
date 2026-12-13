@@ -2,66 +2,10 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import { config } from '../config/index.js';
-import { S3StorageAdapter } from './s3Adapter.js';
-
-export { S3StorageAdapter };
 
 export class LocalStorageAdapter {
   constructor(baseDir) {
     this.baseDir = path.resolve(baseDir);
-    this.kind = 'local';
-  }
-
-  /**
-   * 讀取整個檔案；不存在時回傳 null（呼叫端可再回退到 PostgreSQL BYTEA）
-   * @param {string} relativePath
-   * @returns {Promise<Buffer|null>}
-   */
-  async readFile(relativePath) {
-    if (!relativePath) return null;
-    const fullPath = this.resolveSafePath(relativePath);
-    try {
-      return await fs.promises.readFile(fullPath);
-    } catch (err) {
-      if (err.code === 'ENOENT') return null;
-      throw err;
-    }
-  }
-
-  /**
-   * 開啟讀取串流；不存在時回傳 null
-   * @returns {Promise<{ stream: NodeJS.ReadableStream, size: number }|null>}
-   */
-  async openStream(relativePath) {
-    if (!relativePath) return null;
-    const fullPath = this.resolveSafePath(relativePath);
-    try {
-      const stat = await fs.promises.stat(fullPath);
-      return { stream: fs.createReadStream(fullPath), size: stat.size };
-    } catch (err) {
-      if (err.code === 'ENOENT') return null;
-      throw err;
-    }
-  }
-
-  /**
-   * 以「本機檔案路徑」形式使用檔案（FFmpeg 等工具需要實體路徑）。
-   * 檔案不存在時回傳 null，不呼叫 fn。
-   */
-  async withLocalFile(relativePath, fn) {
-    if (!relativePath) return null;
-    const fullPath = this.resolveSafePath(relativePath);
-    if (!fs.existsSync(fullPath)) return null;
-    return { result: await fn(fullPath) };
-  }
-
-  async exists(relativePath) {
-    return this.fileExists(relativePath);
-  }
-
-  /** 本機儲存沒有簽章網址，由後端直接串流 */
-  async getSignedUrl() {
-    return null;
   }
 
   /**
@@ -181,17 +125,5 @@ export class LocalStorageAdapter {
   }
 }
 
-/**
- * 依 STORAGE_DRIVER 建立儲存適配器。
- * - local（預設）：存在伺服器磁碟，Render 重新部署會清空，所以小檔另存 PostgreSQL BYTEA 備援。
- * - s3：存在 S3 相容物件儲存（AWS S3、Cloudflare R2、MinIO），資料庫只存路徑。
- */
-export function createStorageAdapter(storageConfig = config.storage) {
-  if (storageConfig.driver === 's3') {
-    return new S3StorageAdapter(storageConfig.s3);
-  }
-  return new LocalStorageAdapter(storageConfig.localDir);
-}
-
 // 根據 config 導出單例適配器實例
-export const storageAdapter = createStorageAdapter();
+export const storageAdapter = new LocalStorageAdapter(config.storage.localDir);
