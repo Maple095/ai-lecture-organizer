@@ -92,4 +92,41 @@ describe('Video & Transcript Chunks Tests', () => {
     expect(okRes.body.success).toBe(true);
     expect(okRes.body.data.status).toBe('processing');
   });
+
+  test('GET /api/documents/:id/stream supports HTTP 206 Partial Content Range requests from document_blobs', async () => {
+    const mockMp4 = Buffer.from('0123456789ABCDEF');
+    jest.spyOn(pool, 'query').mockImplementation(async (sql) => {
+      if (typeof sql === 'string' && sql.includes('FROM document_blobs')) {
+        return {
+          rowCount: 1,
+          rows: [{ data: mockMp4, mime_type: 'video/mp4', file_size: mockMp4.length }],
+        };
+      }
+      if (typeof sql === 'string' && sql.includes('FROM documents')) {
+        return {
+          rowCount: 1,
+          rows: [{
+            id: 'doc-stream-1',
+            user_id: mockUserId,
+            original_filename: 'lecture.mp4',
+            storage_path: 'nonexistent/range-test.mp4',
+            file_size: mockMp4.length,
+            mime_type: 'video/mp4',
+            file_extension: '.mp4',
+            checksum_sha256: 'abc123',
+          }],
+        };
+      }
+      return { rowCount: 0, rows: [] };
+    });
+
+    const res = await request(authApp)
+      .get('/api/documents/doc-stream-1/stream')
+      .set('Range', 'bytes=4-9');
+
+    expect(res.status).toBe(206);
+    expect(res.headers['accept-ranges']).toBe('bytes');
+    expect(res.headers['content-range']).toBe('bytes 4-9/16');
+    expect(res.headers['content-length']).toBe('6');
+  });
 });

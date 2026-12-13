@@ -20,8 +20,15 @@ const LATEX_SYMBOL_COMMANDS = [
 ];
 
 export function parseTimestampToSeconds(ts) {
+  if (typeof ts === 'number' && Number.isFinite(ts)) {
+    return Math.max(0, Math.floor(ts));
+  }
   if (!ts || typeof ts !== 'string') return 0;
-  const parts = ts.trim().split(':').map((n) => parseInt(n, 10));
+  const trimmed = ts.trim();
+  if (/^\d+$/.test(trimmed)) {
+    return Math.max(0, parseInt(trimmed, 10) || 0);
+  }
+  const parts = trimmed.split(':').map((n) => parseInt(n, 10));
   if (parts.some((n) => Number.isNaN(n))) return 0;
   if (parts.length === 2) return parts[0] * 60 + parts[1];
   if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];

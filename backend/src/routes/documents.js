@@ -15,6 +15,7 @@ import {
   releaseDocumentBinary,
   updateDocumentMetadata,
   deleteDocument,
+  rebindDocumentFile,
   fixFilenameEncoding,
   sanitizeFilename,
   MAX_MEDIA_FILE_SIZE_BYTES
@@ -22,6 +23,7 @@ import {
 import { processDocument } from '../services/pipelineService.js';
 import { query } from '../db/index.js';
 import { storageAdapter } from '../storage/index.js';
+import { isS3Configured, getS3ObjectBuffer } from '../storage/s3Client.js';
 import { successResponse, errorResponse } from '../utils/response.js';
 import { config } from '../config/index.js';
 
@@ -56,27 +58,137 @@ function handleSingleUpload(req, res, next) {
 }
 
 /**
- * 雙層檔案讀取：優先讀取本機磁碟串流，若不存在則回退查詢 PostgreSQL BYTEA
+ * 多層檔案讀取與快取還原：
+ * 1. 本機磁碟檔案存在 -> 直接回傳 filePath 供 HTTP Range 串流
+ * 2. 若已設 S3/R2 且有 storage_key -> 從雲端拉取並快取至本機磁碟
+ * 3. 否則查詢 PostgreSQL document_blobs / file_data -> 還原至本機磁碟快取
  */
 async function resolveFileForResponse(doc, userId) {
+  let safePath = null;
+  try {
+    safePath = storageAdapter.resolveSafePath(doc.storage_path);
+    if (safePath && fs.existsSync(safePath)) {
+      const stat = await fs.promises.stat(safePath);
+      return {
+        filePath: safePath,
+        stream: null,
+        buffer: null,
+        mimeType: doc.mime_type,
+        fileSize: stat.size,
+      };
+    }
+  } catch {
+    // ignore path resolve error and try fallback
+  }
+
+  // 相容單元測試中直接 mock storageAdapter.getFileStream 的情境
   try {
     const stream = storageAdapter.getFileStream(doc.storage_path);
-    return { stream, buffer: null };
+    return { filePath: null, stream, buffer: null, mimeType: doc.mime_type, fileSize: doc.file_size };
   } catch {
+    // 1. 嘗試從 S3 / Cloudflare R2 還原
+    if (doc.storage_key && isS3Configured()) {
+      try {
+        const s3Buffer = await getS3ObjectBuffer({ key: doc.storage_key });
+        if (doc.storage_path && process.env.NODE_ENV !== 'test') {
+          await storageAdapter.saveFile(doc.storage_path, s3Buffer).catch(() => null);
+        }
+        return {
+          filePath: safePath && fs.existsSync(safePath) ? safePath : null,
+          stream: null,
+          buffer: s3Buffer,
+          mimeType: doc.mime_type,
+          fileSize: s3Buffer.length,
+        };
+      } catch (s3Err) {
+        console.warn('[Storage] S3 fallback fetch failed:', s3Err.message);
+      }
+    }
+
+    // 2. 嘗試從 PostgreSQL document_blobs / file_data 還原並寫回本機磁碟快取
     const bin = await getDocumentBinary({ id: doc.id, userId });
     if (bin.fileData) {
+      if (doc.storage_path && process.env.NODE_ENV !== 'test') {
+        await storageAdapter.saveFile(doc.storage_path, bin.fileData).catch(() => null);
+      }
       return {
+        filePath: safePath && fs.existsSync(safePath) ? safePath : null,
         stream: null,
         buffer: bin.fileData,
         mimeType: bin.mimeType || doc.mime_type,
         fileSize: bin.fileSize ?? bin.fileData.length,
       };
     }
+
     const err = new Error('此舊檔案已失效，請重新上傳');
     err.code = 'FILE_EXPIRED';
     err.status = 404;
     throw err;
   }
+}
+
+/**
+ * 支援 HTTP 206 Partial Content (Range) 串流回應，讓 HTML5 <video> 可精準拖拉與程式跳轉時間軸
+ */
+function sendResolvedWithRange(req, res, { doc, resolved, disposition = 'inline' }) {
+  const encodedFilename = encodeURIComponent(doc.original_filename);
+  const contentType = resolved.mimeType || doc.mime_type || 'application/octet-stream';
+  const totalSize = Number(resolved.fileSize ?? doc.file_size ?? 0);
+
+  res.setHeader('Accept-Ranges', 'bytes');
+  res.setHeader('Content-Type', contentType);
+  res.setHeader(
+    'Content-Disposition',
+    `${disposition}; filename="${encodedFilename}"; filename*=UTF-8''${encodedFilename}`
+  );
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  if (doc.checksum_sha256) {
+    res.setHeader('ETag', `"${doc.checksum_sha256}"`);
+  }
+
+  const rangeHeader = req.headers?.range;
+  const canSlice = Boolean(resolved.filePath || resolved.buffer) && totalSize > 0;
+
+  if (typeof rangeHeader === 'string' && rangeHeader.startsWith('bytes=') && canSlice) {
+    const [rawStart, rawEnd] = rangeHeader.replace(/^bytes=/, '').split('-');
+    let start = rawStart ? parseInt(rawStart, 10) : 0;
+    let end = rawEnd ? parseInt(rawEnd, 10) : totalSize - 1;
+
+    if (Number.isNaN(start)) {
+      // suffix-byte-range-spec: bytes=-500
+      const suffixLen = parseInt(rawEnd, 10);
+      start = Math.max(0, totalSize - (Number.isNaN(suffixLen) ? 0 : suffixLen));
+      end = totalSize - 1;
+    }
+    if (Number.isNaN(end) || end >= totalSize) {
+      end = totalSize - 1;
+    }
+
+    if (start < 0 || start >= totalSize || start > end) {
+      res.status(416);
+      res.setHeader('Content-Range', `bytes */${totalSize}`);
+      return res.end();
+    }
+
+    const chunkSize = end - start + 1;
+    res.status(206);
+    res.setHeader('Content-Range', `bytes ${start}-${end}/${totalSize}`);
+    res.setHeader('Content-Length', chunkSize);
+
+    if (resolved.filePath) {
+      return fs.createReadStream(resolved.filePath, { start, end }).pipe(res);
+    }
+    return res.send(resolved.buffer.subarray(start, end + 1));
+  }
+
+  res.setHeader('Content-Length', totalSize);
+  if (resolved.filePath) {
+    return fs.createReadStream(resolved.filePath).pipe(res);
+  }
+  if (resolved.stream) {
+    return resolved.stream.pipe(res);
+  }
+  return res.send(resolved.buffer);
 }
 
 // 所有文件操作強制通過身分驗證
@@ -390,19 +502,7 @@ router.get('/:id/download', async (req, res, next) => {
     });
 
     const resolved = await resolveFileForResponse(doc, req.user.id);
-    const encodedFilename = encodeURIComponent(doc.original_filename);
-    res.setHeader('Content-Type', resolved.mimeType || doc.mime_type || 'application/octet-stream');
-    res.setHeader(
-      'Content-Disposition',
-      `attachment; filename="${encodedFilename}"; filename*=UTF-8''${encodedFilename}`
-    );
-    res.setHeader('ETag', `"${doc.checksum_sha256}"`);
-    res.setHeader('Content-Length', resolved.fileSize ?? doc.file_size);
-
-    if (resolved.stream) {
-      return resolved.stream.pipe(res);
-    }
-    return res.send(resolved.buffer);
+    return sendResolvedWithRange(req, res, { doc, resolved, disposition: 'attachment' });
   } catch (err) {
     if (err.status) {
       return errorResponse(res, err.code, err.message, err.status);
@@ -463,10 +563,10 @@ router.get('/:id/chunks', async (req, res, next) => {
 });
 
 /**
- * @route GET /api/documents/:id/preview
- * @desc 原始檔案在線預覽/閱覽 (優先磁碟，無則讀取 PostgreSQL BYTEA)
+ * @route GET /api/documents/:id/preview | /stream | /file
+ * @desc 原始檔案在線預覽 / HTTP Range 影音串流 (優先磁碟，無則從 S3 或 PG document_blobs 還原)
  */
-router.get('/:id/preview', async (req, res, next) => {
+async function handlePreviewOrStream(req, res, next) {
   try {
     const doc = await getDocumentById({
       id: req.params.id,
@@ -495,25 +595,43 @@ router.get('/:id/preview', async (req, res, next) => {
     }
 
     const resolved = await resolveFileForResponse(doc, req.user.id);
-    const encodedFilename = encodeURIComponent(doc.original_filename);
-    res.setHeader('Content-Type', resolved.mimeType || doc.mime_type || 'application/octet-stream');
-    res.setHeader(
-      'Content-Disposition',
-      `inline; filename="${encodedFilename}"; filename*=UTF-8''${encodedFilename}`
-    );
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('ETag', `"${doc.checksum_sha256}"`);
-    res.setHeader('Content-Length', resolved.fileSize ?? doc.file_size);
-
-    if (resolved.stream) {
-      return resolved.stream.pipe(res);
-    }
-    return res.send(resolved.buffer);
+    return sendResolvedWithRange(req, res, { doc, resolved, disposition: 'inline' });
   } catch (err) {
     if (err.status) {
       return errorResponse(res, err.code, err.message, err.status);
     }
     next(err);
+  }
+}
+
+router.get('/:id/preview', handlePreviewOrStream);
+router.get('/:id/stream', handlePreviewOrStream);
+router.get('/:id/file', handlePreviewOrStream);
+
+/**
+ * @route POST /api/documents/:id/rebind
+ * @desc 重新綁定遺失的原檔（不重跑 OCR/逐字稿）
+ */
+router.post('/:id/rebind', handleSingleUpload, async (req, res, next) => {
+  try {
+    if (req.file && req.file.originalname) {
+      req.file.originalname = sanitizeFilename(req.file.originalname);
+    }
+    const updated = await rebindDocumentFile({
+      id: req.params.id,
+      userId: req.user.id,
+      file: req.file,
+    });
+    return successResponse(res, updated, 200, '原檔已重新綁定並恢復播放');
+  } catch (err) {
+    if (err.status) {
+      return errorResponse(res, err.code, err.message, err.status);
+    }
+    next(err);
+  } finally {
+    if (req.file?.path) {
+      fs.promises.unlink(req.file.path).catch(() => {});
+    }
   }
 });
 

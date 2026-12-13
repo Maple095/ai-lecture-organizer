@@ -297,7 +297,12 @@ export default function RightPreviewDrawer({ previewState, onClose }) {
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [lightboxZoom, setLightboxZoom] = useState(1.5);
   const [lightboxPdfState, setLightboxPdfState] = useState({ status: 'idle', error: '', isScanned: false, width: 0, height: 0, highlights: [] });
+  const [videoLoadError, setVideoLoadError] = useState(false);
+  const [rebindingVideo, setRebindingVideo] = useState(false);
+  const [rebindError, setRebindError] = useState('');
+  const [videoCacheBust, setVideoCacheBust] = useState(0);
   const videoRef = useRef(null);
+  const rebindFileInputRef = useRef(null);
   const pdfCanvasRef = useRef(null);
   const pdfScrollRef = useRef(null);
   const firstHighlightRef = useRef(null);
@@ -344,6 +349,12 @@ export default function RightPreviewDrawer({ previewState, onClose }) {
   useEffect(() => {
     setStartSeconds(Math.max(0, Math.floor(Number(requestedStart) || 0)));
   }, [documentId, requestedStart, seekToken]);
+
+  useEffect(() => {
+    setVideoLoadError(false);
+    setRebindError('');
+    setVideoCacheBust(0);
+  }, [documentId]);
 
   const loadHeatmap = useCallback(async () => {
     if (!documentId) return;
@@ -464,20 +475,45 @@ export default function RightPreviewDrawer({ previewState, onClose }) {
     }
   }
 
-  // 本機影片精準跳轉秒數
-  useEffect(() => {
-    if (!isVideo || !videoRef.current) return;
-    if (startSeconds >= 0) {
+  const seekAndPlay = useCallback((seconds, { autoplay = true } = {}) => {
+    const video = videoRef.current;
+    if (!video) return;
+    const target = Math.max(0, Number(seconds) || 0);
+
+    const applySeek = () => {
       try {
-        videoRef.current.currentTime = startSeconds;
-        if (seekToken > 0) {
-          videoRef.current.play().catch(() => {});
+        video.currentTime = target;
+        if (autoplay) {
+          video.play().catch(() => {});
         }
       } catch {
-        // ignore seek error before metadata loads
+        // ignore seek errors
       }
+    };
+
+    if (video.readyState >= 1) {
+      applySeek();
+    } else {
+      let done = false;
+      const onReady = () => {
+        if (done) return;
+        done = true;
+        video.removeEventListener('loadedmetadata', onReady);
+        video.removeEventListener('canplay', onReady);
+        applySeek();
+      };
+      video.addEventListener('loadedmetadata', onReady, { once: true });
+      video.addEventListener('canplay', onReady, { once: true });
     }
-  }, [isVideo, startSeconds, seekToken]);
+  }, []);
+
+  // 本機影片精準跳轉秒數（支援尚未載入完成時自動等待 loadedmetadata/canplay）
+  useEffect(() => {
+    if (!isVideo || !videoRef.current) return;
+    if (startSeconds > 0 || seekToken > 0) {
+      seekAndPlay(startSeconds, { autoplay: seekToken > 0 });
+    }
+  }, [isVideo, documentId, startSeconds, seekToken, seekAndPlay]);
 
   // 載入影片逐字稿段落
   useEffect(() => {
@@ -517,6 +553,7 @@ export default function RightPreviewDrawer({ previewState, onClose }) {
   const targetSinglePage = Math.max(1, Number(pageNum) || 1);
   const isPptx = fileExtension === '.pptx' || sourceLocation?.type === 'pptx';
   const basePreviewUrl = documentId ? getDocumentActionUrl(documentId, 'preview') : '';
+  const baseStreamUrl = documentId ? getDocumentActionUrl(documentId, 'stream') : '';
   const targetUrl = basePreviewUrl && pageNum
     ? `${basePreviewUrl}${isPptx ? `#slide-${pageNum}` : `#page=${pageNum}`}`
     : basePreviewUrl;
@@ -776,9 +813,32 @@ export default function RightPreviewDrawer({ previewState, onClose }) {
   function handleJumpToSeconds(sec) {
     const clean = Math.max(0, Math.floor(Number(sec) || 0));
     setStartSeconds(clean);
-    if (videoRef.current) {
-      videoRef.current.currentTime = clean;
-      videoRef.current.play().catch(() => {});
+    seekAndPlay(clean, { autoplay: true });
+  }
+
+  async function handleRebindVideoChange(e) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !documentId) return;
+    try {
+      setRebindingVideo(true);
+      setRebindError('');
+      const formData = new FormData();
+      formData.append('file', file);
+      const res = await apiFetch(`/api/documents/${documentId}/rebind`, {
+        method: 'POST',
+        body: formData,
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json.error?.message || '重新綁定原檔失敗');
+      }
+      setVideoLoadError(false);
+      setVideoCacheBust(Date.now());
+    } catch (err) {
+      setRebindError(err.message || '重新綁定原檔失敗');
+    } finally {
+      setRebindingVideo(false);
     }
   }
 
@@ -1306,17 +1366,57 @@ export default function RightPreviewDrawer({ previewState, onClose }) {
         <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'hidden' }}>
           {/* 頂部影片播放器 */}
           <div style={{ padding: '0.75rem 1rem', borderBottom: '1px solid var(--border-color)', backgroundColor: 'var(--surface-muted)' }}>
-            <video
-              ref={videoRef}
-              controls
-              src={basePreviewUrl}
-              onLoadedMetadata={() => {
-                if (videoRef.current && startSeconds > 0) {
-                  videoRef.current.currentTime = startSeconds;
-                }
-              }}
-              style={{ width: '100%', borderRadius: '8px', backgroundColor: '#000', maxHeight: '240px' }}
-            />
+            {videoLoadError ? (
+              <div style={{
+                padding: '1rem',
+                borderRadius: '8px',
+                border: '1px solid var(--border-color)',
+                backgroundColor: 'var(--surface-color)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '0.6rem',
+                alignItems: 'flex-start',
+              }}>
+                <div style={{ fontSize: '0.84rem', color: 'var(--text-main)', fontWeight: 600 }}>
+                  ⚠️ 此影片原檔在先前伺服器部署時已釋放（逐字稿與 AI 問答仍可正常使用）
+                </div>
+                {rebindError && (
+                  <div style={{ fontSize: '0.76rem', color: 'var(--danger)' }}>
+                    {rebindError}
+                  </div>
+                )}
+                <input
+                  ref={rebindFileInputRef}
+                  type="file"
+                  accept="video/*,audio/*,.mp4,.webm,.mp3,.m4a"
+                  style={{ display: 'none' }}
+                  onChange={handleRebindVideoChange}
+                />
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={rebindingVideo}
+                  onClick={() => rebindFileInputRef.current?.click()}
+                  style={{ fontSize: '0.78rem', padding: '0.35rem 0.75rem' }}
+                >
+                  {rebindingVideo ? '⏳ 正在重新綁定原檔...' : '🔄 重新綁定原檔'}
+                </button>
+              </div>
+            ) : (
+              <video
+                ref={videoRef}
+                controls
+                preload="metadata"
+                src={videoCacheBust ? `${baseStreamUrl}&v=${videoCacheBust}` : baseStreamUrl}
+                onLoadedMetadata={() => {
+                  if (videoRef.current && startSeconds > 0) {
+                    seekAndPlay(startSeconds, { autoplay: seekToken > 0 });
+                  }
+                }}
+                onError={() => setVideoLoadError(true)}
+                style={{ width: '100%', borderRadius: '8px', backgroundColor: '#000', maxHeight: '240px' }}
+              />
+            )}
           </div>
 
           {/* 完整逐字稿段落列表 */}
