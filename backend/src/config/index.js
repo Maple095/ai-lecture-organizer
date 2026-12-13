@@ -72,6 +72,14 @@ export const config = {
     disabled: process.env.SEMANTIC_SEARCH === 'off',
   },
 
+  // 使用量配額（0 代表不限制）
+  quotas: {
+    // 使用伺服器預設 AI 金鑰時，每位使用者每天可呼叫次數；自帶金鑰不受限
+    aiDailyServerKey: parseInt(process.env.AI_DAILY_QUOTA ?? '50', 10) || 0,
+    // 每位使用者講義總容量（MB）
+    storageMb: parseInt(process.env.STORAGE_QUOTA_MB ?? '500', 10) || 0,
+  },
+
   ai: {
     apiKey: process.env.DEFAULT_AI_API_KEY || process.env.OPENAI_API_KEY || '',
     baseUrl: process.env.DEFAULT_AI_BASE_URL || process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1',

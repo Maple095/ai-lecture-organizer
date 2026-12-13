@@ -41,3 +41,11 @@ export const aiLimiter = buildLimiter({
   code: 'TOO_MANY_AI_REQUESTS',
   message: 'AI 請求過於頻繁，請稍候一分鐘再試',
 });
+
+/** 公開分享連結：每個 IP 每分鐘最多 60 次，防止猜測 token 與大量下載 */
+export const publicShareLimiter = buildLimiter({
+  windowMs: 60 * 1000,
+  limit: 60,
+  code: 'TOO_MANY_REQUESTS',
+  message: '請求過於頻繁，請稍候再試',
+});

@@ -11,6 +11,40 @@
 
 ---
 
+## [2026-12-13] 進階功能 3：使用量儀表板與配額、課程唯讀分享
+
+### 新增
+- **使用量儀表板**（新增 `backend/src/services/usageService.js`、`backend/src/routes/usage.js`、資料表 `ai_usage_events`；前端 `UsagePanel.jsx`）
+  - 「講義管理與檢索」頁上方顯示：儲存空間用量條、今日 AI 額度、近 30 天每日 AI 使用長條圖、各功能使用次數。
+  - 新 API `GET /api/usage`。
+- **配額**（新增 `backend/src/middlewares/aiQuota.js`）
+  - 使用**伺服器預設 AI 金鑰**時，每人每天最多 `AI_DAILY_QUOTA` 次（預設 50，台灣時間 00:00 重置），超過回 429 `AI_QUOTA_EXCEEDED`；自帶 API Key 不受限。失敗的 AI 呼叫不計入。
+  - 每人講義總容量上限 `STORAGE_QUOTA_MB`（預設 500MB），超過回 413 `STORAGE_QUOTA_EXCEEDED`。
+  - 統計查詢失敗時不擋使用者（可用性優先）。
+- **課程唯讀分享連結**（新增 `backend/src/services/shareService.js`、`backend/src/routes/shares.js`、資料表 `course_shares`；前端 `ShareCourseModal.jsx`、`SharedCoursePage.jsx`）
+  - 課程旁的 🔗 按鈕可建立分享連結，設定有效期限（1 / 7 / 30 天或永久）與是否允許下載原檔，可隨時撤銷，並顯示瀏覽次數。
+  - 拿到連結的人不用登入，開啟 `/share/<token>` 即可閱讀講義文字內容、開啟或下載原檔（唯讀，不能使用 AI 或修改）。
+  - 安全設計：token 為 32 bytes 隨機值，資料庫只存 SHA-256；無效、過期、撤銷一律回 404；每個 IP 每分鐘 60 次限流；回應加上 `noindex`、`no-store`、`no-referrer`；只有 PDF、圖片、影音可在瀏覽器內開啟，其他格式強制下載；筆記本底圖與其他課程的講義不會外流。
+  - API：`POST/GET /api/courses/:courseId/shares`、`DELETE /api/courses/:courseId/shares/:shareId`、`GET /api/public/shares/:token`、`GET /api/public/shares/:token/documents/:docId/chunks`、`GET /api/public/shares/:token/documents/:docId/file`。
+- **測試**：`backend/tests/usage-shares.test.js`（11 項）。另用 Playwright 實際操作過註冊、上傳、使用量面板、建立分享連結、未登入開啟分享頁、間隔複習，畫面與功能正常、沒有前端錯誤。
+
+### 變更
+- 檔案傳送邏輯（本機 / S3 / BYTEA 備援、簽章網址）抽成共用模組 `backend/src/services/fileDelivery.js`，講義路由與分享路由共用。
+- `render.yaml` 加入 `EMBEDDING_API_KEY`、`AI_DAILY_QUOTA`、`STORAGE_QUOTA_MB`。
+
+### 部署注意
+| 變數 | 必填 | 說明 |
+|---|---|---|
+| `AI_DAILY_QUOTA` | 否 | 伺服器 AI 金鑰每人每日次數，預設 50，設 0 不限 |
+| `STORAGE_QUOTA_MB` | 否 | 每人講義總容量，預設 500，設 0 不限 |
+
+- 資料表 `ai_usage_events`、`course_shares` 會在啟動時自動建立。
+
+### 測試
+- 後端測試 183 項全數通過（原有 172 項 + 新增 11 項）；前端 `vite build` 成功。
+
+---
+
 ## [2026-12-13] 進階功能 2：AI 學習（語意搜尋、間隔複習）
 
 ### 新增

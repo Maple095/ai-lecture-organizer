@@ -18,7 +18,11 @@ import chatRouter from './routes/chat.js';
 import analyticsRouter from './routes/analytics.js';
 import notebooksRouter from './routes/notebooks.js';
 import reviewsRouter from './routes/reviews.js';
-import { authLimiter, passwordResetLimiter, aiLimiter } from './middlewares/rateLimit.js';
+import usageRouter from './routes/usage.js';
+import { courseSharesRouter, publicSharesRouter } from './routes/shares.js';
+import { AI_FEATURES, aiUsageMiddleware } from './middlewares/aiQuota.js';
+import { requireAuth } from './middlewares/auth.js';
+import { authLimiter, passwordResetLimiter, aiLimiter, publicShareLimiter } from './middlewares/rateLimit.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -114,7 +118,13 @@ export function createApp(options = {}) {
   app.use(['/api/auth/forgot-password', '/api/auth/reset-password'], passwordResetLimiter);
   app.use(['/api/chat', '/api/analytics'], (req, res, next) => (req.method === 'GET' ? next() : aiLimiter(req, res, next)));
 
+  // AI 使用量紀錄與伺服器金鑰每日配額（只比對完整路徑，不影響其他端點）
+  for (const [routePath, feature] of Object.entries(AI_FEATURES)) {
+    app.post(routePath, requireAuth, aiUsageMiddleware(feature));
+  }
+
   app.use('/api/auth', authRouter);
+  app.use('/api/courses/:courseId/shares', courseSharesRouter);
   app.use('/api/courses', coursesRouter);
   app.use('/api/documents', documentsRouter);
   app.use('/api/search', searchRouter);
@@ -122,6 +132,8 @@ export function createApp(options = {}) {
   app.use('/api/analytics', analyticsRouter);
   app.use('/api/notebooks', notebooksRouter);
   app.use('/api/reviews', reviewsRouter);
+  app.use('/api/usage', usageRouter);
+  app.use('/api/public/shares', publicShareLimiter, publicSharesRouter);
 
   // ★ 關鍵修正 2：API 路由未匹配攔截（確保 /api/* 的 404 不會誤導向前端 HTML）
   app.all('/api/*', notFoundHandler);

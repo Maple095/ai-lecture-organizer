@@ -60,6 +60,14 @@ services:
         sync: false
       - key: S3_REGION
         value: auto
+      # 語意搜尋（pgvector）：Embeddings API 金鑰，未設定則沿用 DEFAULT_AI_API_KEY
+      - key: EMBEDDING_API_KEY
+        sync: false
+      # 使用量配額：伺服器 AI 金鑰每人每日次數、每人講義容量（MB），0 代表不限
+      - key: AI_DAILY_QUOTA
+        value: "50"
+      - key: STORAGE_QUOTA_MB
+        value: "500"
       # 免費方案只有一個 Web 服務，由它順便處理背景佇列；啟用下方獨立 Worker 後改成 "false"
       - key: RUN_WORKER_IN_PROCESS
         value: "true"

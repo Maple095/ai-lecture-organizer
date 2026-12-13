@@ -313,6 +313,32 @@ CREATE TABLE IF NOT EXISTS "review_logs" (
   "reviewed_at" timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS "idx_review_logs_user_time" ON "review_logs"("user_id", "reviewed_at");
+
+-- 進階功能：AI 使用量紀錄（儀表板與伺服器金鑰每日配額）
+CREATE TABLE IF NOT EXISTS "ai_usage_events" (
+  "id" bigserial PRIMARY KEY,
+  "user_id" uuid NOT NULL REFERENCES "users"("id") ON DELETE CASCADE,
+  "feature" varchar(50) NOT NULL,
+  "used_server_key" boolean NOT NULL DEFAULT true,
+  "status_code" smallint,
+  "created_at" timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS "idx_ai_usage_user_time" ON "ai_usage_events"("user_id", "created_at");
+
+-- 進階功能：課程唯讀分享連結（只存 token 的 SHA-256，不存明文）
+CREATE TABLE IF NOT EXISTS "course_shares" (
+  "id" uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  "course_id" uuid NOT NULL REFERENCES "courses"("id") ON DELETE CASCADE,
+  "user_id" uuid NOT NULL REFERENCES "users"("id") ON DELETE CASCADE,
+  "token_hash" varchar(64) NOT NULL UNIQUE,
+  "allow_download" boolean NOT NULL DEFAULT true,
+  "view_count" integer NOT NULL DEFAULT 0,
+  "expires_at" timestamptz,
+  "revoked_at" timestamptz,
+  "last_viewed_at" timestamptz,
+  "created_at" timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS "idx_course_shares_course" ON "course_shares"("course_id", "user_id");
 `;
 
 /**
